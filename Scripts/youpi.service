@@ -1,10 +1,26 @@
 [Unit]
-Description=youpi start
+Description=YouPi community speaker web app
+After=NetworkManager.service youpi-player.service
+Requires=youpi-player.service
 
 [Service]
-Type=oneshot
-ExecStart=vlc --novideo --ttl 2 -I telnet --telnet-password you314 --telnet-host 127.0.0.1 --telnet-port 5824
-ExecStart=python3 /home/pi/YouPi/webflask/youpi.py
+Type=simple
+User=youpi
+Group=youpi
+SupplementaryGroups=audio video
+WorkingDirectory=/opt/youpi/app
+Environment=YOUPI_DATABASE_PATH=/var/lib/youpi/youpi.sqlite3
+Environment=YOUPI_WIFI_HELPER=/usr/local/lib/youpi/wifi-helper
+Environment=YOUPI_YTDLP=/opt/youpi/venv/bin/yt-dlp
+Environment=YOUPI_START_MONITOR=1
+EnvironmentFile=/etc/youpi/player.env
+ExecStart=/opt/youpi/venv/bin/python /opt/youpi/app/youpi.py
+Restart=on-failure
+RestartSec=3
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/youpi
 
 [Install]
 WantedBy=multi-user.target

@@ -1,58 +1,104 @@
-<html>
-   <head>
-     <link rel="stylesheet" href='/static/style.css' />
-   </head>
-   <body>
-     <br />
-     <img src="/static/youpi.png">
-     <br />
-     <br />
-     <br />
-     <br />
-     <br />
-     <div class="playlist">
-        <p>{{ html_playlist }}</p>
-        <div class="inline">  
-          <form action="/prev" method="post">
-            <input class="pl" type="submit" name="prev"  value="prev">
-          </form>
-          <form action="/clear" method="post">
-            <input class="pl" type="submit" name="clear"  value="clear">
-          </form>
-          <form action="/next" method="post">  
-            <input class="pl" type="submit" name="next"  value="next">
-          </form>
-        </div>
-     </div>
-        <br />
-        <form method="POST">
-            <input class="text" type="text" name="youtube_link" placeholder="Youtube link">
-            <input class="add" type="submit" name="youtube_link"  value="add">
-        </form>
-        <br />
-     <div class="control">
-        <p>Control</p>
-        <div class="inline"> 
-          <form action="/play" method="post">
-            <input class="play" type="submit" name="play"  value="play">
-          </form>
-          <form action="/pause" method="post">
-            <input class="pause" type="submit" name="pause"  value="pause">
-          </form>
-          <form action="/stop" method="post">
-            <input class="stop" type="submit" name="stop"  value="stop">
-          </form>
-        </div>
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#111312">
+    <title>YouPi — enceinte communautaire</title>
+    <link rel="icon" href="/static/youpi.png">
+    <link rel="stylesheet" href="/static/style.css">
+    <script src="/static/app.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="YouPi, accueil">
+        <img src="/static/youpi.png" alt="">
+        <span>YouPi</span>
+      </a>
+      <span class="network-status"><span class="status-dot"></span> Enceinte locale</span>
+    </header>
 
-        <div class="inline"> 
-          <form action="/volup" method="post">
-            <input class="vol" type="submit" name="volup"  value="vol +">
-          </form>
-          <form action="/voldown" method="post">
-            <input class="vol" type="submit" name="voldown"  value="vol -">
-          </form>
+    <main>
+      <section class="now-playing panel" aria-labelledby="player-heading">
+        <div class="cover-wrap">
+          <img id="current-cover" class="cover" alt="" src="/static/youpi.png">
+          <span id="player-state" class="play-state">À L'ARRÊT</span>
         </div>
-     </div>
-     
-   </body>
+        <div class="track-info">
+          <p class="eyebrow">LECTURE EN COURS</p>
+          <h1 id="player-heading">Bienvenue sur YouPi</h1>
+          <p id="player-subtitle" class="muted">Ajoutez un titre depuis la recherche YouTube.</p>
+          <div class="transport" role="group" aria-label="Commandes de lecture">
+            <button class="icon-button" data-player="previous" aria-label="Morceau précédent" title="Précédent">|◀</button>
+            <button class="primary-button" data-player="play" aria-label="Lire" title="Lire">▶ <span>Lire</span></button>
+            <button class="icon-button" data-player="pause" aria-label="Pause ou reprise" title="Pause / reprise">Ⅱ</button>
+            <button class="icon-button" data-player="stop" aria-label="Arrêter" title="Arrêter">■</button>
+            <button class="icon-button" data-player="next" aria-label="Morceau suivant" title="Suivant">▶|</button>
+          </div>
+          <label class="volume-control" for="volume">
+            <span aria-hidden="true">◖</span>
+            <span class="sr-only">Volume</span>
+            <input id="volume" type="range" min="0" max="100" value="60">
+            <output id="volume-value" for="volume">60%</output>
+          </label>
+        </div>
+      </section>
+
+      <div class="columns">
+        <section class="panel search-panel" aria-labelledby="search-heading">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">À VOUS DE CHOISIR</p>
+              <h2 id="search-heading">Trouver un morceau</h2>
+            </div>
+          </div>
+          <form id="search-form" class="search-form">
+            <label class="sr-only" for="query">Rechercher sur YouTube</label>
+            <input id="query" name="query" type="search" maxlength="200" placeholder="Artiste, titre, ambiance…" required>
+            <button class="primary-button" type="submit">Rechercher</button>
+          </form>
+          <p id="search-message" class="message" aria-live="polite"></p>
+          <div id="search-results" class="results" aria-live="polite"></div>
+        </section>
+
+        <section class="panel queue-panel" aria-labelledby="queue-heading">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">LA SÉLECTION DU GROUPE</p>
+              <h2 id="queue-heading">File d’attente <span id="queue-count" class="count">0</span></h2>
+            </div>
+            <span id="queue-caption" class="muted"></span>
+          </div>
+          <ol id="queue-list" class="queue-list"></ol>
+          <p id="queue-empty" class="empty-state">La file est vide. Ajoutez le premier morceau !</p>
+        </section>
+      </div>
+
+      <details class="panel wifi-panel" id="wifi-panel">
+        <summary>
+          <span><span class="eyebrow">PREMIÈRE CONNEXION</span><strong>Configurer le Wi-Fi</strong></span>
+          <span class="muted">Réseau de l’enceinte</span>
+        </summary>
+        <div class="wifi-content">
+          <p class="muted">Choisissez le Wi-Fi de la maison. L’enceinte rejoindra ce réseau et la page se rechargera depuis sa nouvelle adresse.</p>
+          <form id="wifi-form" class="wifi-form">
+            <label for="wifi-ssid">Réseau Wi-Fi</label>
+            <div class="wifi-select-row">
+              <select id="wifi-ssid" name="ssid" required>
+                <option value="">Choisir un réseau…</option>
+              </select>
+              <button id="scan-wifi" class="secondary-button" type="button">Actualiser</button>
+            </div>
+            <label for="wifi-password">Mot de passe Wi-Fi</label>
+            <input id="wifi-password" name="password" type="password" autocomplete="new-password" placeholder="Laisser vide pour un réseau ouvert">
+            <button class="primary-button" type="submit">Connecter l’enceinte</button>
+          </form>
+          <p id="wifi-message" class="message" aria-live="polite"></p>
+        </div>
+      </details>
+
+      <p class="footer-note">YouPi fonctionne sur votre réseau local. Chacun peut ajouter un morceau à la file.</p>
+    </main>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  </body>
 </html>

@@ -1,6 +1,7 @@
 #!/bin/sh
+set -eu
 
-vlc --novideo --ttl 2 -I telnet --telnet-password you314 --telnet-host 127.0.0.1 --telnet-port 5824
-export FLASK_APP=youpi
-export FLASK_ENV=development
-flask run
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+export YOUPI_DATABASE_PATH="${YOUPI_DATABASE_PATH:-${HOME}/.local/share/youpi/youpi.sqlite3}"
+export YOUPI_START_MONITOR=1
+exec python3 "$SCRIPT_DIR/../webflask/youpi.py"

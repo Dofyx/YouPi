@@ -1,0 +1,23 @@
+[Unit]
+Description=YouPi VLC audio player
+After=network.target sound.target
+
+[Service]
+Type=simple
+User=youpi
+Group=youpi
+SupplementaryGroups=audio
+EnvironmentFile=/etc/youpi/player.env
+Environment=HOME=/var/lib/youpi
+StateDirectory=youpi
+CacheDirectory=youpi
+ExecStart=/usr/bin/cvlc --no-video -I telnet --telnet-host 127.0.0.1 --telnet-port 5824 --telnet-password=${YOUPI_VLC_PASSWORD} --aout alsa --alsa-audio-device default
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

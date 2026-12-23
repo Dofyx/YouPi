@@ -1,111 +1,625 @@
-#!/usr/bin/python3
+#!/usr/bin/env python3
 
-# Flask
-from flask import Flask, render_template, request, redirect
+import json
+import os
+import re
+import socket
+import sqlite3
 import subprocess
-app = Flask(__name__)
+import threading
+import time
+from contextlib import closing
+from urllib.parse import urlparse
 
-# Telnet
-import telnetlib, time
-host = '127.0.0.1'
-port = 5824
-passwd = 'you314'
+from flask import Flask, jsonify, render_template, request
 
-# API
-@app.route('/')
-def index():
-    tn=telnetlib.Telnet(host, port)
-    tn.read_until(b"Password: ")
-    tn.write(passwd.encode('ascii') + b'\n')
-    tn.write(b'playlist 1\n')
-    time.sleep(1)
-    output = tn.read_very_eager()
-    tn.close()
-    playlist = output.decode() + "\n"
-    return render_template('index.html', html_playlist=playlist)
 
-@app.route('/', methods=['POST'])
-def add():
-    link = request.form['youtube_link']
-    tn=telnetlib.Telnet(host, port)
-    tn.read_until(b"Password: ")
-    tn.write(passwd.encode('ascii') + b'\n')
-    tn.write(b'enqueue ' + str(link).encode('ascii') + b'\n')
-    tn.close()
-    return redirect("/")
+DATABASE_PATH = os.environ.get(
+    "YOUPI_DATABASE_PATH",
+    os.path.expanduser("~/.local/share/youpi/youpi.sqlite3"),
+)
+YTDLP_BINARY = os.environ.get("YOUPI_YTDLP", "yt-dlp")
+WIFI_HELPER = os.environ.get("YOUPI_WIFI_HELPER", "/usr/local/lib/youpi/wifi-helper")
+YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
 
-@app.route('/play', methods=['POST'])
-def play_api():
-    tn=telnetlib.Telnet(host, port)
-    tn.read_until(b"Password: ")
-    tn.write(passwd.encode('ascii') + b'\n')
-    tn.write(b'play\n')
-    tn.close()
-    return redirect("/")
 
-@app.route('/stop', methods=['POST'])
-def stop_api():
-    tn=telnetlib.Telnet(host, port)
-    tn.read_until(b"Password: ")
-    tn.write(passwd.encode('ascii') + b'\n')
-    tn.write(b'stop\n')
-    tn.close()
-    return redirect("/")
+class ApiError(Exception):
+    def __init__(self, message, status=400):
+        self.message = message
+        self.status = status
 
-@app.route('/pause', methods=['POST'])
-def pause_api():
-    tn=telnetlib.Telnet(host, port)
-    tn.read_until(b"Password: ")
-    tn.write(passwd.encode('ascii') + b'\n')
-    tn.write(b'pause\n')
-    tn.close()
-    return redirect("/")
 
-@app.route('/next', methods=['POST'])
-def next_api():
-    tn=telnetlib.Telnet(host, port)
-    tn.read_until(b"Password: ")
-    tn.write(passwd.encode('ascii') + b'\n')
-    tn.write(b'next\n')
-    tn.close()
-    return redirect("/")
+def _connect(database_path):
+    connection = sqlite3.connect(database_path, timeout=10)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    return connection
 
-@app.route('/prev', methods=['POST'])
-def prev_api():
-    tn=telnetlib.Telnet(host, port)
-    tn.read_until(b"Password: ")
-    tn.write(passwd.encode('ascii') + b'\n')
-    tn.write(b'prev\n')
-    tn.close()
-    return redirect("/")
 
-@app.route('/clear', methods=['POST'])
-def clear_api():
-    tn=telnetlib.Telnet(host, port)
-    tn.read_until(b"Password: ")
-    tn.write(passwd.encode('ascii') + b'\n')
-    tn.write(b'clear\n')
-    tn.close()
-    return redirect("/")
+def _initialize_database(database_path):
+    os.makedirs(os.path.dirname(database_path), exist_ok=True)
+    with closing(_connect(database_path)) as db:
+        db.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS queue (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                url TEXT NOT NULL,
+                title TEXT NOT NULL,
+                thumbnail TEXT,
+                duration INTEGER NOT NULL DEFAULT 0,
+                position INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS player (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                current_id INTEGER,
+                status TEXT NOT NULL DEFAULT 'stopped',
+                volume INTEGER NOT NULL DEFAULT 60,
+                started_at REAL NOT NULL DEFAULT 0
+            );
+            INSERT OR IGNORE INTO player (singleton) VALUES (1);
+            """
+        )
+        db.commit()
 
-@app.route('/volup', methods=['POST'])
-def volup_api():
-    tn=telnetlib.Telnet(host, port)
-    tn.read_until(b"Password: ")
-    tn.write(passwd.encode('ascii') + b'\n')
-    tn.write(b'volup 1\n')
-    tn.close()
-    return redirect("/")
 
-@app.route('/voldown', methods=['POST'])
-def voldown_api():
-    tn=telnetlib.Telnet(host, port)
-    tn.read_until(b"Password: ")
-    tn.write(passwd.encode('ascii') + b'\n')
-    tn.write(b'voldown 1\n')
-    tn.close()
-    return redirect("/")
+def _youtube_url(value):
+    if not isinstance(value, str) or len(value) > 2048:
+        raise ApiError("Lien YouTube invalide.")
+    parsed = urlparse(value.strip())
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ApiError("Lien YouTube invalide.") from exc
+    if (
+        parsed.scheme not in {"http", "https"}
+        or (parsed.hostname or "").lower() not in YOUTUBE_HOSTS
+        or parsed.username
+        or parsed.password
+        or port not in {None, 80, 443}
+    ):
+        raise ApiError("Seuls les liens YouTube sont acceptés.")
+    return value.strip()
 
-# run server
-if __name__ == '__main__':
-    app.run(debug=True, host='0.0.0.0', port=8080)
+
+def _thumbnail_url(value):
+    if not isinstance(value, str):
+        return None
+    parsed = urlparse(value)
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if (
+        parsed.scheme == "https"
+        and parsed.hostname in {"i.ytimg.com", "img.youtube.com"}
+        and port in {None, 443}
+    ):
+        return value
+    return None
+
+
+def _duration(value):
+    try:
+        return max(0, min(int(value or 0), 86400))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _search_youtube(query, binary):
+    query = query.strip() if isinstance(query, str) else ""
+    if not query or len(query) > 200:
+        raise ApiError("Saisissez une recherche de 1 à 200 caractères.")
+    try:
+        result = subprocess.run(
+            [
+                binary,
+                "--no-warnings",
+                "--flat-playlist",
+                "--dump-single-json",
+                "--playlist-end",
+                "10",
+                f"ytsearch10:{query}",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except FileNotFoundError as exc:
+        raise ApiError("yt-dlp n'est pas installé sur cette enceinte.", 503) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ApiError("La recherche YouTube a dépassé le délai autorisé.", 504) from exc
+    except subprocess.CalledProcessError as exc:
+        message = (exc.stderr or "").strip().splitlines()
+        raise ApiError(
+            message[-1][:240] if message else "La recherche YouTube a échoué.",
+            502,
+        ) from exc
+
+    try:
+        data = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise ApiError("Réponse de recherche YouTube illisible.", 502) from exc
+    if not isinstance(data, dict):
+        raise ApiError("Réponse de recherche YouTube illisible.", 502)
+
+    results = []
+    for entry in data.get("entries") or []:
+        if not isinstance(entry, dict):
+            continue
+        video_id = entry.get("id")
+        if not isinstance(video_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", video_id):
+            continue
+        results.append(
+            {
+                "url": f"https://www.youtube.com/watch?v={video_id}",
+                "title": str(entry.get("title") or "Vidéo YouTube")[:200],
+                "thumbnail": _thumbnail_url(entry.get("thumbnail")),
+                "duration": _duration(entry.get("duration")),
+            }
+        )
+    return results
+
+
+class VlcController:
+    IAC = 255
+    DO = 253
+    DONT = 254
+    WILL = 251
+    WONT = 252
+    SB = 250
+    SE = 240
+
+    def __init__(self, ytdlp_binary=None):
+        self.host = os.environ.get("YOUPI_VLC_HOST", "127.0.0.1")
+        self.port = int(os.environ.get("YOUPI_VLC_PORT", "5824"))
+        self.password = os.environ.get("YOUPI_VLC_PASSWORD", "")
+        self.ytdlp_binary = ytdlp_binary or YTDLP_BINARY
+        self.timeout = 3
+
+    @classmethod
+    def _read_until(cls, sock, marker, timeout):
+        sock.settimeout(timeout)
+        raw = bytearray()
+        received = bytearray()
+        while marker not in received:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            raw.extend(chunk)
+            while raw:
+                if raw[0] != cls.IAC:
+                    received.append(raw.pop(0))
+                elif len(raw) < 2:
+                    break
+                elif raw[1] in {cls.DO, cls.DONT, cls.WILL, cls.WONT}:
+                    if len(raw) < 3:
+                        break
+                    negotiation, option = raw[1], raw[2]
+                    if negotiation == cls.DO:
+                        sock.sendall(bytes((cls.IAC, cls.WONT, option)))
+                    elif negotiation == cls.WILL:
+                        sock.sendall(bytes((cls.IAC, cls.DONT, option)))
+                    del raw[:3]
+                elif raw[1] == cls.SB:
+                    end = raw.find(bytes((cls.IAC, cls.SE)), 2)
+                    if end < 0:
+                        break
+                    del raw[: end + 2]
+                else:
+                    if raw[1] == cls.IAC:
+                        received.append(cls.IAC)
+                    del raw[:2]
+            if len(received) > 32768:
+                break
+        return bytes(received)
+
+    def command(self, command):
+        try:
+            return self._command(command)
+        except OSError as exc:
+            raise RuntimeError("Le lecteur VLC est indisponible.") from exc
+
+    def _command(self, command):
+        with socket.create_connection((self.host, self.port), timeout=self.timeout) as sock:
+            prompt = self._read_until(sock, b"Password:", self.timeout)
+            if b"Password:" not in prompt:
+                raise RuntimeError("Le lecteur VLC n'a pas demandé son mot de passe.")
+            sock.sendall(self.password.encode("utf-8") + b"\n")
+            try:
+                self._read_until(sock, b">", 0.3)
+            except socket.timeout:
+                pass
+            sock.sendall(command.encode("utf-8") + b"\n")
+            try:
+                return self._read_until(sock, b">", 0.3).decode("utf-8", errors="replace")
+            except socket.timeout:
+                return ""
+
+    def play(self, url):
+        try:
+            result = subprocess.run(
+                [
+                    self.ytdlp_binary,
+                    "--no-warnings",
+                    "--no-playlist",
+                    "--format",
+                    "bestaudio/best",
+                    "--get-url",
+                    url,
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=45,
+            )
+        except FileNotFoundError as exc:
+            raise RuntimeError("yt-dlp n'est pas installé sur cette enceinte.") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("La préparation du flux YouTube a expiré.") from exc
+        except subprocess.CalledProcessError as exc:
+            message = (exc.stderr or "").strip().splitlines()
+            raise RuntimeError(message[-1][:240] if message else "Impossible de lire ce titre.") from exc
+        stream_url = next((line.strip() for line in result.stdout.splitlines() if line.strip()), None)
+        if not stream_url or urlparse(stream_url).scheme not in {"http", "https"}:
+            raise RuntimeError("yt-dlp n'a pas fourni de flux audio lisible.")
+        self.command("stop")
+        self.command("clear")
+        self.command(f'add "{stream_url}"')
+        self.command("play")
+
+    def pause(self):
+        self.command("pause")
+
+    def stop(self):
+        self.command("stop")
+
+    def set_volume(self, volume):
+        self.command(f"volume {round(volume * 2.56)}")
+
+    def is_playing(self):
+        status = self.command("status").lower()
+        return "state playing" in status or "( state playing )" in status
+
+
+class Speaker:
+    def __init__(self, database_path, controller):
+        self.database_path = database_path
+        self.controller = controller
+        self.lock = threading.RLock()
+
+    def state(self):
+        with closing(_connect(self.database_path)) as db:
+            player = db.execute("SELECT * FROM player WHERE singleton = 1").fetchone()
+            queue = db.execute("SELECT * FROM queue ORDER BY position, id").fetchall()
+        return {
+            "queue": [dict(row) for row in queue],
+            "current_id": player["current_id"],
+            "status": player["status"],
+            "volume": player["volume"],
+        }
+
+    def _player(self):
+        with closing(_connect(self.database_path)) as db:
+            return db.execute("SELECT * FROM player WHERE singleton = 1").fetchone()
+
+    def _track(self, track_id):
+        with closing(_connect(self.database_path)) as db:
+            return db.execute("SELECT * FROM queue WHERE id = ?", (track_id,)).fetchone()
+
+    def _start(self, track_id):
+        track = self._track(track_id)
+        if track is None:
+            raise ApiError("Ce titre n'est plus dans la file.", 404)
+        self.controller.set_volume(self._player()["volume"])
+        self.controller.play(track["url"])
+        with closing(_connect(self.database_path)) as db:
+            db.execute(
+                "UPDATE player SET current_id = ?, status = 'playing', started_at = ? WHERE singleton = 1",
+                (track_id, time.time()),
+            )
+            db.commit()
+
+    def play(self):
+        with self.lock:
+            player = self._player()
+            if player["status"] == "paused":
+                self.controller.pause()
+                with closing(_connect(self.database_path)) as db:
+                    db.execute("UPDATE player SET status = 'playing' WHERE singleton = 1")
+                    db.commit()
+                return
+            if player["status"] == "playing":
+                return
+            track_id = player["current_id"]
+            if track_id is None:
+                with closing(_connect(self.database_path)) as db:
+                    row = db.execute("SELECT id FROM queue ORDER BY position, id LIMIT 1").fetchone()
+                track_id = row["id"] if row else None
+            if track_id is None:
+                raise ApiError("La file de lecture est vide.")
+            self._start(track_id)
+
+    def pause(self):
+        with self.lock:
+            player = self._player()
+            if player["status"] not in {"playing", "paused"}:
+                return
+            self.controller.pause()
+            status = "paused" if player["status"] == "playing" else "playing"
+            with closing(_connect(self.database_path)) as db:
+                db.execute("UPDATE player SET status = ? WHERE singleton = 1", (status,))
+                db.commit()
+
+    def stop(self):
+        with self.lock:
+            self.controller.stop()
+            with closing(_connect(self.database_path)) as db:
+                db.execute(
+                    "UPDATE player SET status = 'stopped', started_at = 0 WHERE singleton = 1"
+                )
+                db.commit()
+
+    def next(self):
+        with self.lock:
+            player = self._player()
+            with closing(_connect(self.database_path)) as db:
+                queue = db.execute("SELECT id FROM queue ORDER BY position, id").fetchall()
+            ids = [row["id"] for row in queue]
+            if not ids:
+                self.stop()
+                with closing(_connect(self.database_path)) as db:
+                    db.execute("UPDATE player SET current_id = NULL WHERE singleton = 1")
+                    db.commit()
+                return
+            current_index = ids.index(player["current_id"]) if player["current_id"] in ids else -1
+            if current_index + 1 >= len(ids):
+                self.controller.stop()
+                with closing(_connect(self.database_path)) as db:
+                    db.execute(
+                        "UPDATE player SET current_id = NULL, status = 'stopped', started_at = 0 WHERE singleton = 1"
+                    )
+                    db.commit()
+                return
+            self._start(ids[current_index + 1])
+
+    def previous(self):
+        with self.lock:
+            player = self._player()
+            with closing(_connect(self.database_path)) as db:
+                queue = db.execute("SELECT id FROM queue ORDER BY position, id").fetchall()
+            ids = [row["id"] for row in queue]
+            if not ids:
+                raise ApiError("La file de lecture est vide.")
+            current_index = ids.index(player["current_id"]) if player["current_id"] in ids else 0
+            self._start(ids[max(0, current_index - 1)])
+
+    def set_volume(self, volume):
+        if isinstance(volume, bool) or not isinstance(volume, int) or not 0 <= volume <= 100:
+            raise ApiError("Le volume doit être compris entre 0 et 100.")
+        with self.lock:
+            self.controller.set_volume(volume)
+            with closing(_connect(self.database_path)) as db:
+                db.execute("UPDATE player SET volume = ? WHERE singleton = 1", (volume,))
+                db.commit()
+
+    def remove(self, track_id):
+        with self.lock:
+            player = self._player()
+            track = self._track(track_id)
+            if track is None:
+                raise ApiError("Ce titre n'est plus dans la file.", 404)
+            was_current = player["current_id"] == track_id
+            was_playing = player["status"] == "playing"
+            if was_current:
+                self.controller.stop()
+            with closing(_connect(self.database_path)) as db:
+                db.execute("DELETE FROM queue WHERE id = ?", (track_id,))
+                rows = db.execute("SELECT id FROM queue ORDER BY position, id").fetchall()
+                has_remaining_tracks = bool(rows)
+                db.executemany(
+                    "UPDATE queue SET position = ? WHERE id = ?",
+                    [(position, row["id"]) for position, row in enumerate(rows)],
+                )
+                if was_current:
+                    db.execute(
+                        "UPDATE player SET current_id = NULL, status = 'stopped', started_at = 0 WHERE singleton = 1"
+                    )
+                db.commit()
+            if was_current and was_playing and has_remaining_tracks:
+                self.play()
+
+    def move(self, track_id, target):
+        with self.lock:
+            with closing(_connect(self.database_path)) as db:
+                rows = db.execute("SELECT id FROM queue ORDER BY position, id").fetchall()
+                ids = [row["id"] for row in rows]
+                if track_id not in ids:
+                    raise ApiError("Ce titre n'est plus dans la file.", 404)
+                if isinstance(target, bool) or not isinstance(target, int) or not 0 <= target < len(ids):
+                    raise ApiError("Position de file invalide.")
+                ids.remove(track_id)
+                ids.insert(target, track_id)
+                db.executemany(
+                    "UPDATE queue SET position = ? WHERE id = ?",
+                    [(position, item_id) for position, item_id in enumerate(ids)],
+                )
+                db.commit()
+
+    def monitor(self):
+        player = self._player()
+        if player["status"] != "playing" or time.time() - player["started_at"] < 15:
+            return
+        if not self.controller.is_playing():
+            self.next()
+
+
+def _wifi_request(helper, payload):
+    try:
+        result = subprocess.run(
+            ["sudo", "-n", helper],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            timeout=70,
+        )
+    except FileNotFoundError as exc:
+        raise ApiError("La configuration Wi-Fi nécessite l'installation Raspberry Pi prévue.", 503) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ApiError("Le délai de configuration Wi-Fi a expiré.", 504) from exc
+    try:
+        response = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise ApiError("Le service de configuration Wi-Fi a renvoyé une réponse invalide.", 502) from exc
+    if result.returncode or not response.get("ok"):
+        raise ApiError(response.get("error", "Impossible de configurer le Wi-Fi."), 502)
+    return response
+
+
+def create_app(config=None, controller=None):
+    app = Flask(__name__)
+    app.config.from_mapping(
+        DATABASE_PATH=DATABASE_PATH,
+        YTDLP_BINARY=YTDLP_BINARY,
+        WIFI_HELPER=WIFI_HELPER,
+        START_MONITOR=os.environ.get("YOUPI_START_MONITOR") == "1",
+        WIFI_REQUEST=_wifi_request,
+        SEARCH_PROVIDER=None,
+    )
+    if config:
+        app.config.update(config)
+    _initialize_database(app.config["DATABASE_PATH"])
+    speaker = Speaker(
+        app.config["DATABASE_PATH"],
+        controller or VlcController(app.config["YTDLP_BINARY"]),
+    )
+    app.extensions["youpi_speaker"] = speaker
+
+    @app.errorhandler(ApiError)
+    def handle_api_error(error):
+        return jsonify({"error": error.message}), error.status
+
+    @app.errorhandler(RuntimeError)
+    def handle_playback_error(error):
+        return jsonify({"error": str(error)}), 502
+
+    @app.route("/")
+    def index():
+        return render_template("index.html")
+
+    @app.route("/api/state")
+    def get_state():
+        return jsonify(speaker.state())
+
+    @app.route("/api/search", methods=["POST"])
+    def search():
+        data = request.get_json(silent=True) or {}
+        provider = app.config["SEARCH_PROVIDER"]
+        results = (
+            provider(data.get("query"))
+            if provider
+            else _search_youtube(data.get("query"), app.config["YTDLP_BINARY"])
+        )
+        return jsonify({"results": results})
+
+    @app.route("/api/queue", methods=["POST"])
+    def add_to_queue():
+        data = request.get_json(silent=True) or {}
+        url = _youtube_url(data.get("url"))
+        title = data.get("title")
+        if not isinstance(title, str) or not title.strip():
+            raise ApiError("Le titre est obligatoire.")
+        thumbnail = _thumbnail_url(data.get("thumbnail"))
+        duration = data.get("duration", 0)
+        if isinstance(duration, bool) or not isinstance(duration, int) or not 0 <= duration <= 86400:
+            duration = 0
+        with closing(_connect(app.config["DATABASE_PATH"])) as db:
+            position = db.execute("SELECT COALESCE(MAX(position), -1) + 1 FROM queue").fetchone()[0]
+            cursor = db.execute(
+                "INSERT INTO queue (url, title, thumbnail, duration, position) VALUES (?, ?, ?, ?, ?)",
+                (url, title.strip()[:200], thumbnail, duration, position),
+            )
+            db.commit()
+            track_id = cursor.lastrowid
+        return jsonify({"id": track_id}), 201
+
+    @app.route("/api/queue/<int:track_id>", methods=["DELETE"])
+    def remove_from_queue(track_id):
+        speaker.remove(track_id)
+        return jsonify({"ok": True})
+
+    @app.route("/api/queue/<int:track_id>/move", methods=["POST"])
+    def move_in_queue(track_id):
+        data = request.get_json(silent=True) or {}
+        speaker.move(track_id, data.get("position"))
+        return jsonify({"ok": True})
+
+    @app.route("/api/player/<action>", methods=["POST"])
+    def player_action(action):
+        actions = {
+            "play": speaker.play,
+            "pause": speaker.pause,
+            "stop": speaker.stop,
+            "next": speaker.next,
+            "previous": speaker.previous,
+        }
+        if action not in actions:
+            raise ApiError("Commande de lecture inconnue.", 404)
+        actions[action]()
+        return jsonify({"ok": True})
+
+    @app.route("/api/volume", methods=["POST"])
+    def set_volume():
+        data = request.get_json(silent=True) or {}
+        speaker.set_volume(data.get("volume"))
+        return jsonify({"ok": True})
+
+    @app.route("/api/wifi/networks")
+    def wifi_networks():
+        result = app.config["WIFI_REQUEST"](app.config["WIFI_HELPER"], {"action": "scan"})
+        return jsonify({"networks": result.get("networks", [])})
+
+    @app.route("/api/wifi/connect", methods=["POST"])
+    def wifi_connect():
+        data = request.get_json(silent=True) or {}
+        ssid = data.get("ssid")
+        password = data.get("password", "")
+        if not isinstance(ssid, str) or not ssid.strip():
+            raise ApiError("Nom de réseau Wi-Fi invalide.")
+        try:
+            ssid_length = len(ssid.encode("utf-8"))
+        except UnicodeEncodeError as exc:
+            raise ApiError("Nom de réseau Wi-Fi invalide.") from exc
+        if ssid_length > 32:
+            raise ApiError("Nom de réseau Wi-Fi invalide.")
+        if not isinstance(password, str) or len(password) > 64 or any(ord(char) < 32 for char in password):
+            raise ApiError("Mot de passe Wi-Fi invalide.")
+        if password and not (
+            8 <= len(password) <= 63
+            or (len(password) == 64 and re.fullmatch(r"[a-fA-F0-9]{64}", password))
+        ):
+            raise ApiError("Le mot de passe Wi-Fi doit contenir au moins 8 caractères.")
+        result = app.config["WIFI_REQUEST"](
+            app.config["WIFI_HELPER"],
+            {"action": "connect", "ssid": ssid.strip(), "password": password},
+        )
+        return jsonify({"ok": True, "message": result.get("message", "Réseau Wi-Fi configuré.")})
+
+    if app.config["START_MONITOR"]:
+        def watch_playback():
+            while True:
+                time.sleep(3)
+                try:
+                    speaker.monitor()
+                except Exception:
+                    app.logger.exception("Échec du suivi de lecture VLC")
+
+        threading.Thread(target=watch_playback, daemon=True, name="youpi-playback-monitor").start()
+    return app
+
+
+app = create_app()
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=8080, debug=False, threaded=True)
