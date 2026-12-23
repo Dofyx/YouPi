@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 620 200" width="620" height="200">
+  <rect x="0" y="0" width="620" height="200" rx="18" ry="18" fill="#121212"/>
+  <text x="65" y="142" font-family="Impact, 'Arial Narrow', 'Helvetica Neue', Arial, sans-serif" font-weight="700" font-size="126" fill="#FFFFFF" letter-spacing="-2">You</text>
+  <rect x="295" y="30" width="225" height="140" rx="32" ry="32" fill="#FF0000"/>
+  <text x="407" y="136" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-style="italic" font-weight="700" font-size="118" fill="#FFFFFF">&#960;</text>
+</svg>
