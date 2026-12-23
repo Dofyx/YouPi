@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#111312">
+    <meta name="csrf-token" content="{{ csrf_token }}">
+    <title>Settings — YouPi</title>
+    <link rel="icon" href="/static/youpi.png">
+    <link rel="stylesheet" href="/static/style.css">
+    <script src="/static/settings.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="YouPi, accueil">
+        <img src="/static/youpi.png" alt="">
+        <span>YouPi</span>
+      </a>
+      <nav class="admin-nav" aria-label="Administration">
+        <a class="settings-link" href="/">Retour au lecteur</a>
+        <form method="post" action="/admin/logout">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button class="settings-link logout-button" type="submit">Déconnexion</button>
+        </form>
+      </nav>
+    </header>
+    <main class="settings-main">
+      <div class="settings-title">
+        <p class="eyebrow">ADMINISTRATION</p>
+        <h1>Settings</h1>
+        <p class="muted">Réglages réservés à l’administrateur de l’enceinte.</p>
+      </div>
+
+      <section class="panel settings-panel" aria-labelledby="audio-heading">
+        <p class="eyebrow">SORTIE SON</p>
+        <h2 id="audio-heading">Périphérique audio</h2>
+        <p class="muted settings-description">Les sorties ALSA présentes sur le Raspberry Pi sont détectées ici. Le changement redémarre le lecteur et interrompt brièvement le morceau en cours.</p>
+        <form id="audio-form" class="settings-form">
+          <label for="audio-output">Sortie de lecture</label>
+          <div class="settings-control-row">
+            <select id="audio-output" name="device">
+              <option value="default">Sortie système (default)</option>
+            </select>
+            <button id="refresh-audio" class="secondary-button" type="button">Détecter</button>
+          </div>
+          <button id="save-audio" class="primary-button" type="submit">Appliquer la sortie</button>
+        </form>
+        <p id="audio-message" class="message" aria-live="polite"></p>
+      </section>
+
+      <section class="panel settings-panel" aria-labelledby="wifi-heading">
+        <p class="eyebrow">RÉSEAU</p>
+        <h2 id="wifi-heading">Configuration Wi-Fi</h2>
+        <p class="muted settings-description">Le nouveau réseau n’est activé qu’après une tentative de connexion réussie. En cas d’échec, le profil enregistré et le point d’accès de secours sont conservés. Une connexion réussie peut interrompre cette page; rejoignez ensuite le même réseau Wi-Fi que l’enceinte.</p>
+        <form id="wifi-form" class="settings-form">
+          <label for="wifi-ssid">Réseau Wi-Fi</label>
+          <div class="settings-control-row">
+            <select id="wifi-ssid" name="ssid" required>
+              <option value="">Choisir un réseau…</option>
+            </select>
+            <button id="scan-wifi" class="secondary-button" type="button">Actualiser</button>
+          </div>
+          <label for="wifi-password">Mot de passe Wi-Fi</label>
+          <input id="wifi-password" name="password" type="password" autocomplete="new-password" placeholder="Laisser vide pour un réseau ouvert">
+          <button id="connect-wifi" class="primary-button" type="submit">Tester et enregistrer</button>
+        </form>
+        <p id="wifi-message" class="message" aria-live="polite"></p>
+      </section>
+    </main>
+  </body>
+</html>

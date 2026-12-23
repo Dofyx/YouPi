@@ -2,6 +2,7 @@
 
 import json
 import re
+import secrets
 import subprocess
 import sys
 
@@ -79,14 +80,58 @@ def connect(ssid, password):
     if password and not (8 <= len(password) <= 63 or (len(password) == 64 and re.fullmatch(r"[a-fA-F0-9]{64}", password))):
         raise ValueError("Le mot de passe Wi-Fi doit contenir 8 à 63 caractères.")
     existing = run_nmcli(["-t", "-f", "NAME", "connection", "show"])
-    if CONNECTION_NAME in existing.stdout.splitlines():
-        run_nmcli(["connection", "delete", CONNECTION_NAME])
-    arguments = ["device", "wifi", "connect", ssid, "ifname", DEVICE, "name", CONNECTION_NAME]
+    temporary_name = f"{CONNECTION_NAME}-Pending-{secrets.token_hex(4)}"
+    arguments = [
+        "connection", "add", "type", "wifi", "ifname", DEVICE,
+        "con-name", temporary_name, "ssid", ssid,
+        "connection.autoconnect", "no",
+    ]
     if password:
-        arguments.extend(["password", password])
-    run_nmcli(arguments, timeout=60)
-    run_nmcli(["connection", "modify", CONNECTION_NAME, "connection.autoconnect-priority", "100"])
-    run_nmcli(["connection", "modify", "YouPi-Setup", "connection.autoconnect-priority", "-100"])
+        arguments.extend(["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", password])
+    run_nmcli(arguments)
+    try:
+        run_nmcli(["connection", "up", temporary_name, "ifname", DEVICE], timeout=60)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        try:
+            run_nmcli(["connection", "delete", temporary_name])
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as cleanup_error:
+            raise RuntimeError(
+                "La connexion au nouveau réseau a échoué. Le Wi-Fi enregistré et le point d’accès "
+                "n’ont pas été modifiés; un profil temporaire inutilisé reste à nettoyer."
+            ) from cleanup_error
+        raise RuntimeError(
+            "La connexion au nouveau réseau a échoué. Le Wi-Fi enregistré et le point d’accès n’ont pas été modifiés."
+        )
+
+    try:
+        run_nmcli(
+            [
+                "connection", "modify", temporary_name,
+                "connection.autoconnect", "yes",
+                "connection.autoconnect-priority", "100",
+            ]
+        )
+        if CONNECTION_NAME in existing.stdout.splitlines():
+            run_nmcli(
+                ["connection", "modify", CONNECTION_NAME, "connection.autoconnect-priority", "-50"]
+            )
+            run_nmcli(["connection", "delete", CONNECTION_NAME])
+        if "YouPi-Setup" in existing.stdout.splitlines():
+            run_nmcli(
+                ["connection", "modify", "YouPi-Setup", "connection.autoconnect-priority", "-100"]
+            )
+        run_nmcli(
+            [
+                "connection", "modify", temporary_name,
+                "connection.id", CONNECTION_NAME,
+                "connection.autoconnect-priority", "100",
+            ]
+        )
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError(
+            "Le Wi-Fi est connecté, mais NetworkManager n’a pas pu finaliser le profil permanent. "
+            "La connexion active temporaire est conservée pour éviter de perdre l’accès."
+        ) from error
 
 
 def main():
@@ -112,8 +157,14 @@ def main():
         response = {"ok": False, "error": str(error)}
     except subprocess.TimeoutExpired:
         response = {"ok": False, "error": "La configuration Wi-Fi a dépassé le délai autorisé."}
-    except subprocess.CalledProcessError:
-        response = {"ok": False, "error": "NetworkManager n’a pas pu appliquer cette configuration Wi-Fi."}
+    except subprocess.CalledProcessError as error:
+        detail = (error.stderr or error.stdout or "").strip().splitlines()
+        message = "NetworkManager n’a pas pu appliquer cette configuration Wi-Fi."
+        if detail:
+            message = f"{message} {detail[-1][:180]}"
+        response = {"ok": False, "error": message}
+    except RuntimeError as error:
+        response = {"ok": False, "error": str(error)}
     except FileNotFoundError:
         response = {"ok": False, "error": "NetworkManager (nmcli) est introuvable."}
     print(json.dumps(response, ensure_ascii=False))

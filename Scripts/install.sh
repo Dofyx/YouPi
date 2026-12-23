@@ -24,7 +24,7 @@ fi
 echo "Installation des paquets système..."
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y \
-    avahi-daemon dnsmasq-base network-manager python3 python3-flask \
+    alsa-utils avahi-daemon dnsmasq-base network-manager python3 python3-flask \
     python3-venv sudo vlc-bin vlc-plugin-base
 
 if ! id youpi >/dev/null 2>&1; then
@@ -37,6 +37,7 @@ cp -R "$ROOT_DIR/webflask/." /opt/youpi/app/
 install -d -o root -g root -m 755 /etc/youpi
 install -d -o root -g root -m 755 /usr/local/lib/youpi
 install -o root -g root -m 755 "$SCRIPT_DIR/wifi-helper.py" /usr/local/lib/youpi/wifi-helper
+install -o root -g root -m 755 "$SCRIPT_DIR/audio-helper.py" /usr/local/lib/youpi/audio-helper
 install -d -o youpi -g youpi -m 755 /var/lib/youpi
 
 if [ ! -x /opt/youpi/venv/bin/python ]; then
@@ -60,6 +61,22 @@ if [ ! -f /etc/youpi/ap-password ]; then
 fi
 AP_PASSWORD=$(cat /etc/youpi/ap-password)
 
+    if [ ! -f /etc/youpi/admin.env ]; then
+        ADMIN_PASSWORD=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
+        ADMIN_PASSWORD_HASH=$(printf '%s' "$ADMIN_PASSWORD" | python3 -c \
+            'import sys; from werkzeug.security import generate_password_hash; print(generate_password_hash(sys.stdin.read(), method="pbkdf2:sha256:600000"))')
+        YOUPI_SECRET_KEY=$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')
+        printf 'YOUPI_ADMIN_PASSWORD_HASH=%s\nYOUPI_SECRET_KEY=%s\n' \
+            "$ADMIN_PASSWORD_HASH" "$YOUPI_SECRET_KEY" > /etc/youpi/admin.env
+        chmod 600 /etc/youpi/admin.env
+        echo "Mot de passe administrateur initial (à conserver) : $ADMIN_PASSWORD"
+        unset ADMIN_PASSWORD ADMIN_PASSWORD_HASH YOUPI_SECRET_KEY
+    fi
+
+    if [ ! -f /etc/youpi/audio.env ]; then
+        printf '%s\n' '{"action":"initialize"}' | /usr/local/lib/youpi/audio-helper
+    fi
+
 systemctl enable --now NetworkManager avahi-daemon
 if ! nmcli -t -f NAME connection show | grep -Fxq 'YouPi-Setup'; then
     nmcli connection add type wifi ifname wlan0 con-name YouPi-Setup ssid YouPi-Setup \
@@ -72,7 +89,7 @@ else
 fi
 
 nmcli radio wifi on
-printf '%s\n' 'youpi ALL=(root) NOPASSWD: /usr/local/lib/youpi/wifi-helper' > /etc/sudoers.d/youpi-wifi
+printf '%s\n' 'youpi ALL=(root) NOPASSWD: /usr/local/lib/youpi/wifi-helper, /usr/local/lib/youpi/audio-helper' > /etc/sudoers.d/youpi-wifi
 chmod 440 /etc/sudoers.d/youpi-wifi
 visudo -cf /etc/sudoers.d/youpi-wifi
 
@@ -86,5 +103,5 @@ echo
 echo "YouPi est installé. Point d’accès de première connexion :"
 echo "  Wi-Fi : YouPi-Setup"
 echo "  Mot de passe : $AP_PASSWORD"
-echo "  Page : http://10.42.0.1:8080"
-echo "Sur le Wi-Fi de la maison, ouvrez http://$(hostname -s).local:8080."
+echo "  Page : http://10.42.0.1"
+echo "Sur le Wi-Fi de la maison, ouvrez http://$(hostname -s).local."

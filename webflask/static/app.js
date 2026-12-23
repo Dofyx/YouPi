@@ -4,8 +4,13 @@ let currentState = null;
 let toastTimer;
 
 async function api(url, options = {}) {
+  const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content;
   const response = await fetch(url, {
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    headers: {
+      "Content-Type": "application/json",
+      ...(csrfToken ? { "X-CSRF-Token": csrfToken } : {}),
+      ...(options.headers || {}),
+    },
     ...options,
   });
   const data = await response.json().catch(() => ({}));
@@ -219,59 +224,6 @@ $("#volume").addEventListener("change", async (event) => {
     });
   } catch (error) {
     notify(error.message);
-  }
-});
-
-async function scanWifi() {
-  const select = $("#wifi-ssid");
-  const button = $("#scan-wifi");
-  const message = $("#wifi-message");
-  button.disabled = true;
-  showMessage(message, "Recherche des réseaux Wi-Fi…");
-  try {
-    const data = await api("/api/wifi/networks");
-    const current = select.value;
-    select.replaceChildren(new Option("Choisir un réseau…", ""));
-    data.networks.forEach((network) => {
-      const option = new Option(`${network.ssid} · ${network.signal}%${network.security ? ` · ${network.security}` : ""}`, network.ssid);
-      select.add(option);
-    });
-    if (current) select.value = current;
-    showMessage(message, data.networks.length ? `${data.networks.length} réseau${data.networks.length > 1 ? "x" : ""} détecté${data.networks.length > 1 ? "s" : ""}.` : "Aucun réseau détecté.");
-  } catch (error) {
-    showMessage(message, error.message, true);
-  } finally {
-    button.disabled = false;
-  }
-}
-
-$("#scan-wifi").addEventListener("click", scanWifi);
-$("#wifi-panel").addEventListener("toggle", () => {
-  if ($("#wifi-panel").open && !$("#wifi-panel").dataset.scanned) {
-    $("#wifi-panel").dataset.scanned = "true";
-    scanWifi();
-  }
-});
-$("#wifi-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const button = event.currentTarget.querySelector('button[type="submit"]');
-  const message = $("#wifi-message");
-  button.disabled = true;
-  showMessage(message, "Connexion au réseau Wi-Fi…");
-  try {
-    const result = await api("/api/wifi/connect", {
-      method: "POST",
-      body: JSON.stringify({
-        ssid: $("#wifi-ssid").value,
-        password: $("#wifi-password").value,
-      }),
-    });
-    $("#wifi-password").value = "";
-    showMessage(message, result.message);
-  } catch (error) {
-    showMessage(message, error.message, true);
-  } finally {
-    button.disabled = false;
   }
 });
 

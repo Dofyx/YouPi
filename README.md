@@ -21,24 +21,30 @@ L'installation detecte le nom de version du systeme et accepte Raspberry Pi OS T
    ```
 
    L'installation cree un compte systeme `youpi`, le lecteur VLC sans interface graphique, un service web, un point d'acces de secours protege et un utilitaire Wi-Fi privilegie limite. Flask vient du paquet Raspberry Pi OS; yt-dlp est installe dans l'environnement virtuel. L'installateur affiche le mot de passe Wi-Fi temporaire du point d'acces.
-3. Configurez la sortie jack : lancez `sudo raspi-config`, choisissez **System Options > Audio > Headphones**, puis redemarrez si le systeme le demande. Branchez une enceinte amplifiee ou un amplificateur sur la prise jack.
-4. Depuis un telephone ou un ordinateur du reseau local, ouvrez `http://<nom-du-Pi>.local:8080` (le nom actuel est affiche par l'installateur). Si aucun reseau Wi-Fi connu n'est disponible, connectez-vous au point d'acces **YouPi-Setup**, entrez le mot de passe affiche par l'installateur, puis ouvrez `http://10.42.0.1:8080`.
-5. Dans **Configurer le Wi-Fi**, choisissez le reseau de la maison et entrez son mot de passe. Le Pi rejoint le reseau; reconnectez le telephone au meme Wi-Fi et ouvrez `http://<nom-du-Pi>.local:8080`.
+3. Branchez une enceinte amplifiee ou un amplificateur sur la sortie audio voulue. La sortie systeme par defaut reste active jusqu'a ce que l'administrateur choisisse une sortie detectee dans **Settings**.
+4. Depuis un telephone ou un ordinateur du reseau local, ouvrez `http://<nom-du-Pi>.local` (le nom actuel est affiche par l'installateur). Si aucun reseau Wi-Fi connu n'est disponible, connectez-vous au point d'acces **YouPi-Setup**, entrez le mot de passe affiche par l'installateur, puis ouvrez `http://10.42.0.1`.
+5. Pour la premiere configuration du Wi-Fi, ouvrez **Settings**, saisissez le mot de passe administrateur affiche une seule fois par l'installateur, puis choisissez le reseau de la maison. Le Pi ne remplace le profil existant qu'apres une tentative de connexion reussie. Apres la bascule, reconnectez votre telephone au reseau de la maison et ouvrez `http://<nom-du-Pi>.local`.
 
 Le point d'acces **YouPi-Setup** est un reseau de secours. Un reseau enregistre est prefere; si aucun reseau enregistre n'est disponible, le point d'acces est utilise. Il n'y a pas de portail captif: sur le reseau temporaire, il faut ouvrir l'adresse ci-dessus dans le navigateur. Les appareils peuvent avertir que le point d'acces n'a pas Internet; choisissez de rester connecte.
 
-Pour mettre a jour une installation existante, mettez le depot a jour puis relancez `sudo ./Scripts/install.sh`. L'installateur regenere le mot de passe de controle VLC et redemarre les services; il n'est plus place dans les arguments du processus VLC.
+Pour mettre a jour une installation existante, mettez le depot a jour puis relancez `sudo ./Scripts/install.sh`. L'installateur regenere le mot de passe de controle VLC et redemarre les services; il n'est plus place dans les arguments du processus VLC. Il conserve le mot de passe administrateur existant et ne l'affiche qu'a sa creation initiale.
+
+Si le mot de passe administrateur initial a ete perdu, supprimez uniquement `/etc/youpi/admin.env` avec les droits root puis relancez l'installateur; un nouveau mot de passe est genere et affiche, et les sessions anterieures sont invalidees.
 
 ## Utilisation
 
 - **Recherche YouTube** : la recherche affiche les titres et les pochettes; ajoutez un resultat a la file partagee.
 - **File** : consultez les titres, deplacez-les vers le haut ou le bas, ou retirez-les.
 - **Lecteur** : lecture, pause/reprise, arret, morceau precedent/suivant et volume.
+- **Miniatures** : elles sont servies par l'enceinte via une route locale mise en cache par le navigateur; les telephones connectes au point d'acces de secours n'ont pas besoin d'un acces direct a YouTube.
+- **Settings** : l'administrateur peut configurer le Wi-Fi et choisir une sortie ALSA detectee (jack, HDMI ou USB). Le lecteur redemarre lorsqu'on change la sortie audio; une sortie debranchee est signalee au lieu d'etre selectionnee silencieusement.
 - L'interface est adaptee aux telephones et aux ordinateurs; elle actualise l'etat de lecture automatiquement.
 
 ## Reseau et securite
 
-Il n'y a ni comptes ni authentification dans cette version : les personnes pouvant atteindre le port 8080 sur le reseau local partagent la file et peuvent modifier la configuration Wi-Fi. Utilisez YouPi sur un reseau de confiance, activez l'isolation des clients si le reseau n'est pas digne de confiance et **ne transferez pas le port 8080 vers Internet**. Le secret VLC et le mot de passe du point d'acces sont conserves dans `/etc/youpi/` et ne sont pas inclus dans le depot.
+La file reste communautaire : toute personne pouvant atteindre l'enceinte peut ajouter, retirer et reordonner des titres. Les pages et API de configuration sont reservees a l'administrateur et exigent le mot de passe aleatoire affiche une fois pendant l'installation. L'installateur n'inclut aucun mot de passe administrateur par defaut; le hash et la cle de session sont conserves dans `/etc/youpi/admin.env`, lisible uniquement par root. La configuration Wi-Fi et audio passe par des utilitaires privilegies limites aux actions attendues.
+
+Le service web ecoute sur le port HTTP standard 80 en tant qu'utilisateur systeme `youpi`; systemd lui accorde uniquement la capacite de lier ce port privilegie. Utilisez YouPi sur un reseau de confiance et **ne transferez pas le port 80 vers Internet**. Le secret VLC et le mot de passe du point d'acces sont conserves dans `/etc/youpi/` et ne sont pas inclus dans le depot.
 
 ## Services et diagnostic
 
@@ -47,7 +53,7 @@ systemctl status youpi youpi-player NetworkManager
 journalctl -u youpi -u youpi-player -f
 ```
 
-Le point d'acces est gere par le profil NetworkManager `YouPi-Setup`; son mot de passe se trouve dans `/etc/youpi/ap-password` (lecture root uniquement). La sortie jack se regle dans `raspi-config`. VLC recoit les flux audio YouTube prepares par yt-dlp et le navigateur ne lit pas le son.
+Le point d'acces est gere par le profil NetworkManager `YouPi-Setup`; son mot de passe se trouve dans `/etc/youpi/ap-password` (lecture root uniquement). Les sorties audio disponibles sont celles annoncees par ALSA sur le Pi (`aplay -l`). VLC recoit les flux audio YouTube prepares par yt-dlp et le navigateur ne lit pas le son.
 
 Si une commande de lecture echoue, l'API renvoie une erreur HTTP non-200 avec son diagnostic. Pour examiner VLC sur le Pi :
 
@@ -67,7 +73,7 @@ pip install -r requirements.txt
 python3 webflask/youpi.py
 ```
 
-Ce lancement manuel ne configure ni VLC ni le point d'acces Wi-Fi; ces services sont prepares par l'installation Raspberry Pi.
+Ce lancement manuel ne configure ni VLC ni le point d'acces Wi-Fi; ces services sont prepares par l'installation Raspberry Pi. Dans un terminal sans la capacite systemd, utilisez `YOUPI_PORT=8080 python3 webflask/youpi.py` pour le developpement.
 
 Les tests API (lecteur simule, aucune connexion Internet requise) se lancent avec :
 
@@ -77,4 +83,4 @@ python3 -m unittest discover -s tests
 
 ## API locale
 
-Les routes JSON de l'interface sont sous `/api/` : `GET /api/state`, `POST /api/search`, `POST /api/queue`, `POST /api/player/{play,pause,stop,next,previous}`, `POST /api/volume`, `DELETE /api/queue/<id>`, et `POST /api/queue/<id>/move`.
+Les routes publiques JSON incluent `GET /api/state`, `POST /api/search`, `POST /api/queue`, `POST /api/player/{play,pause,stop,next,previous}`, `POST /api/volume`, `DELETE /api/queue/<id>` et `POST /api/queue/<id>/move`. Les routes d'administration (`/api/admin/wifi/*` et `/api/admin/audio/*`) exigent une session administrateur.

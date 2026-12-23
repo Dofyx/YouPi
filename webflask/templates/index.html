@@ -15,6 +15,7 @@
         <img src="/static/youpi.png" alt="">
         <span>YouPi</span>
       </a>
+      <a class="settings-link" href="/settings">Settings</a>
       <span class="network-status"><span class="status-dot"></span> Enceinte locale</span>
     </header>
 
@@ -73,29 +74,6 @@
           <p id="queue-empty" class="empty-state">La file est vide. Ajoutez le premier morceau !</p>
         </section>
       </div>
-
-      <details class="panel wifi-panel" id="wifi-panel">
-        <summary>
-          <span><span class="eyebrow">PREMIÈRE CONNEXION</span><strong>Configurer le Wi-Fi</strong></span>
-          <span class="muted">Réseau de l’enceinte</span>
-        </summary>
-        <div class="wifi-content">
-          <p class="muted">Choisissez le Wi-Fi de la maison. L’enceinte rejoindra ce réseau et la page se rechargera depuis sa nouvelle adresse.</p>
-          <form id="wifi-form" class="wifi-form">
-            <label for="wifi-ssid">Réseau Wi-Fi</label>
-            <div class="wifi-select-row">
-              <select id="wifi-ssid" name="ssid" required>
-                <option value="">Choisir un réseau…</option>
-              </select>
-              <button id="scan-wifi" class="secondary-button" type="button">Actualiser</button>
-            </div>
-            <label for="wifi-password">Mot de passe Wi-Fi</label>
-            <input id="wifi-password" name="password" type="password" autocomplete="new-password" placeholder="Laisser vide pour un réseau ouvert">
-            <button class="primary-button" type="submit">Connecter l’enceinte</button>
-          </form>
-          <p id="wifi-message" class="message" aria-live="polite"></p>
-        </div>
-      </details>
 
       <p class="footer-note">YouPi fonctionne sur votre réseau local. Chacun peut ajouter un morceau à la file.</p>
     </main>

@@ -1,11 +1,13 @@
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
 import sqlite3
 import time
 from contextlib import closing
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from werkzeug.security import generate_password_hash
 
 from webflask.youpi import VlcController, _search_youtube, create_app
 
@@ -39,9 +41,12 @@ class YouPiApiTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.controller = FakeController()
         self.wifi_calls = []
+        self.audio_calls = []
         self.app = create_app(
             {
                 "TESTING": True,
+                "SECRET_KEY": "test-only-session-key",
+                "ADMIN_PASSWORD_HASH": generate_password_hash("test-admin-password"),
                 "DATABASE_PATH": str(Path(self.directory.name) / "youpi.sqlite3"),
                 "SEARCH_PROVIDER": lambda query: [
                     {
@@ -53,6 +58,13 @@ class YouPiApiTests(unittest.TestCase):
                 ],
                 "WIFI_REQUEST": lambda helper, payload: self.wifi_calls.append(payload)
                 or {"networks": [], "message": "Connexion Wi-Fi enregistrée."},
+                "AUDIO_REQUEST": lambda helper, payload: self.audio_calls.append(payload)
+                or {
+                    "ok": True,
+                    "outputs": [{"id": "plughw:0,0", "kind": "Jack", "label": "Jack — Pi"}],
+                    "selected": "plughw:0,0",
+                    "selected_available": True,
+                },
             },
             controller=self.controller,
         )
@@ -73,6 +85,15 @@ class YouPiApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201)
         return response.json["id"]
 
+    def login_admin(self):
+        page = self.client.get("/admin/login")
+        token = re.search(rb'name="csrf_token" value="([^"]+)"', page.data).group(1).decode()
+        return self.client.post(
+            "/admin/login",
+            data={"csrf_token": token, "password": "test-admin-password"},
+            follow_redirects=False,
+        )
+
     @patch("webflask.youpi.subprocess.run")
     def test_youtube_search_parses_ytdlp_metadata_without_shell(self, run):
         run.return_value.stdout = json.dumps(
@@ -82,7 +103,6 @@ class YouPiApiTests(unittest.TestCase):
                         "id": "AbCdEf12345",
                         "title": "Jazz live",
                         "duration": 120,
-                        "thumbnail": "https://i.ytimg.com/vi/AbCdEf12345/hqdefault.jpg",
                     }
                 ]
             }
@@ -90,6 +110,10 @@ class YouPiApiTests(unittest.TestCase):
         results = _search_youtube("jazz live", "yt-dlp")
         self.assertEqual(results[0]["url"], "https://www.youtube.com/watch?v=AbCdEf12345")
         self.assertEqual(results[0]["duration"], 120)
+        self.assertEqual(
+            results[0]["thumbnail"],
+            "https://i.ytimg.com/vi/AbCdEf12345/hqdefault.jpg",
+        )
         self.assertEqual(run.call_args.args[0][0:2], ["yt-dlp", "--no-warnings"])
         self.assertEqual(run.call_args.kwargs["check"], True)
 
@@ -137,8 +161,18 @@ class YouPiApiTests(unittest.TestCase):
         service = (root / "Scripts" / "youpi-player.service").read_text()
         exec_start = next(line for line in service.splitlines() if line.startswith("ExecStart="))
         self.assertNotIn("password", exec_start.lower())
-        self.assertNotIn("EnvironmentFile=", service)
+        self.assertNotIn("EnvironmentFile=/etc/youpi/player.env", service)
         self.assertIn("HOME=/var/lib/youpi", service)
+        self.assertIn("EnvironmentFile=/etc/youpi/audio.env", service)
+        web_service = (root / "Scripts" / "youpi.service").read_text()
+        self.assertIn("AmbientCapabilities=CAP_NET_BIND_SERVICE", web_service)
+        installer = (root / "Scripts" / "install.sh").read_text()
+        self.assertIn("YOUPI_ADMIN_PASSWORD_HASH", installer)
+        self.assertIn("chmod 600 /etc/youpi/admin.env", installer)
+        self.assertIn(
+            'port=int(os.environ.get("YOUPI_PORT", "80"))',
+            (root / "webflask" / "youpi.py").read_text(),
+        )
         installer = (root / "Scripts" / "install.sh").read_text()
         self.assertIn("telnet-password=%s", installer)
         self.assertIn("/var/lib/youpi/.config/vlc/vlcrc", installer)
@@ -147,6 +181,7 @@ class YouPiApiTests(unittest.TestCase):
         search = self.client.post("/api/search", json={"query": "jazz"})
         self.assertEqual(search.status_code, 200)
         self.assertEqual(search.json["results"][0]["title"], "Result for jazz")
+        self.assertEqual(search.json["results"][0]["thumbnail"], "/api/thumbnail/AbCdEf12345")
 
         first = self.add_track("Premier", "AbCdEf12345")
         second = self.add_track("Second", "ZyXwVu98765")
@@ -222,9 +257,13 @@ class YouPiApiTests(unittest.TestCase):
         )
 
     def test_wifi_configuration_is_forwarded_to_restricted_helper(self):
+        self.login_admin()
+        settings = self.client.get("/settings")
+        csrf = re.search(rb'name="csrf-token" content="([^"]+)"', settings.data).group(1).decode()
         response = self.client.post(
-            "/api/wifi/connect",
+            "/api/admin/wifi/connect",
             json={"ssid": "Maison", "password": "un-secret-123"},
+            headers={"X-CSRF-Token": csrf},
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
@@ -232,10 +271,98 @@ class YouPiApiTests(unittest.TestCase):
             {"action": "connect", "ssid": "Maison", "password": "un-secret-123"},
         )
         invalid = self.client.post(
-            "/api/wifi/connect",
+            "/api/admin/wifi/connect",
             json={"ssid": "Maison", "password": "court"},
+            headers={"X-CSRF-Token": csrf},
         )
         self.assertEqual(invalid.status_code, 400)
+
+    def test_settings_and_wifi_routes_require_admin_login(self):
+        self.assertEqual(self.client.get("/settings").status_code, 302)
+        self.assertEqual(self.client.get("/api/admin/wifi/networks").status_code, 401)
+        self.assertEqual(
+            self.client.post("/api/admin/wifi/connect", json={"ssid": "Maison"}).status_code,
+            401,
+        )
+        self.assertEqual(self.login_admin().status_code, 302)
+        self.assertEqual(self.client.get("/settings").status_code, 200)
+        self.assertEqual(self.client.get("/api/admin/wifi/networks").status_code, 200)
+
+    def test_administration_stays_disabled_without_installed_credentials(self):
+        app = create_app(
+            {
+                "TESTING": True,
+                "DATABASE_PATH": str(Path(self.directory.name) / "unconfigured.sqlite3"),
+                "SECRET_KEY": None,
+                "ADMIN_PASSWORD_HASH": "",
+            },
+            controller=FakeController(),
+        )
+        client = app.test_client()
+        self.assertEqual(client.get("/admin/login").status_code, 503)
+        self.assertEqual(client.get("/settings").status_code, 503)
+        self.assertEqual(client.get("/api/admin/audio/outputs").status_code, 503)
+
+    def test_admin_login_rejects_bad_password_and_protects_posts_with_csrf(self):
+        page = self.client.get("/admin/login")
+        token = re.search(rb'name="csrf_token" value="([^"]+)"', page.data).group(1).decode()
+        wrong = self.client.post(
+            "/admin/login",
+            data={"csrf_token": token, "password": "incorrect"},
+        )
+        self.assertEqual(wrong.status_code, 401)
+        self.assertEqual(
+            self.client.post("/admin/login", data={"password": "test-admin-password"}).status_code,
+            400,
+        )
+        self.client.post(
+            "/admin/login",
+            data={"csrf_token": token, "password": "test-admin-password"},
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/admin/audio/output",
+                json={"device": "plughw:0,0"},
+            ).status_code,
+            400,
+        )
+
+    def test_admin_can_list_and_apply_audio_output(self):
+        self.login_admin()
+        outputs = self.client.get("/api/admin/audio/outputs")
+        self.assertEqual(outputs.status_code, 200)
+        self.assertEqual(outputs.json["outputs"][0]["kind"], "Jack")
+        page = self.client.get("/settings")
+        csrf = re.search(rb'name="csrf-token" content="([^"]+)"', page.data).group(1).decode()
+        applied = self.client.post(
+            "/api/admin/audio/output",
+            json={"device": "plughw:0,0"},
+            headers={"X-CSRF-Token": csrf},
+        )
+        self.assertEqual(applied.status_code, 200)
+        self.assertEqual(
+            self.audio_calls[-1],
+            {"action": "set", "device": "plughw:0,0"},
+        )
+
+    @patch("webflask.youpi.urlopen")
+    def test_thumbnail_proxy_uses_video_id_and_returns_cacheable_image(self, open_url):
+        upstream = Mock()
+        upstream.headers.get_content_type.return_value = "image/jpeg"
+        upstream.read.return_value = b"thumbnail"
+        context = Mock()
+        context.__enter__ = Mock(return_value=upstream)
+        context.__exit__ = Mock(return_value=False)
+        open_url.return_value = context
+
+        response = self.client.get("/api/thumbnail/AbCdEf12345")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, b"thumbnail")
+        self.assertEqual(response.headers["Cache-Control"], "public, max-age=86400")
+        self.assertEqual(
+            open_url.call_args.args[0].full_url,
+            "https://i.ytimg.com/vi/AbCdEf12345/hqdefault.jpg",
+        )
 
     def test_playback_monitor_advances_when_a_track_finishes(self):
         first = self.add_track("Premier", "AbCdEf12345")

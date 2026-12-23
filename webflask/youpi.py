@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
 
 import json
+import hmac
 import os
 import re
+import secrets
 import socket
 import sqlite3
 import subprocess
 import threading
 import time
 from contextlib import closing
-from urllib.parse import urlparse
+from functools import wraps
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, urlparse
+from urllib.request import Request, urlopen
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, Response, jsonify, redirect, render_template, request, session, url_for
+from werkzeug.security import check_password_hash
 
 
 DATABASE_PATH = os.environ.get(
@@ -20,6 +26,9 @@ DATABASE_PATH = os.environ.get(
 )
 YTDLP_BINARY = os.environ.get("YOUPI_YTDLP", "yt-dlp")
 WIFI_HELPER = os.environ.get("YOUPI_WIFI_HELPER", "/usr/local/lib/youpi/wifi-helper")
+ADMIN_PASSWORD_HASH = os.environ.get("YOUPI_ADMIN_PASSWORD_HASH", "")
+ADMIN_SECRET_KEY = os.environ.get("YOUPI_SECRET_KEY")
+ADMIN_AUDIO_HELPER = os.environ.get("YOUPI_AUDIO_HELPER", "/usr/local/lib/youpi/audio-helper")
 YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
 
 
@@ -98,6 +107,29 @@ def _thumbnail_url(value):
     return None
 
 
+def _youtube_video_id(value):
+    if not isinstance(value, str):
+        return None
+    parsed = urlparse(value)
+    host = (parsed.hostname or "").lower()
+    if host == "youtu.be":
+        video_id = parsed.path.strip("/").split("/", 1)[0]
+    elif host in YOUTUBE_HOSTS:
+        if parsed.path == "/watch":
+            video_id = parse_qs(parsed.query).get("v", [""])[0]
+        else:
+            parts = parsed.path.strip("/").split("/")
+            video_id = parts[1] if len(parts) == 2 and parts[0] in {"embed", "shorts", "live"} else ""
+    else:
+        return None
+    return video_id if re.fullmatch(r"[A-Za-z0-9_-]{6,20}", video_id) else None
+
+
+def _thumbnail_path(value):
+    video_id = _youtube_video_id(value)
+    return f"/api/thumbnail/{video_id}" if video_id else None
+
+
 def _duration(value):
     try:
         return max(0, min(int(value or 0), 86400))
@@ -154,7 +186,8 @@ def _search_youtube(query, binary):
             {
                 "url": f"https://www.youtube.com/watch?v={video_id}",
                 "title": str(entry.get("title") or "Vidéo YouTube")[:200],
-                "thumbnail": _thumbnail_url(entry.get("thumbnail")),
+                "thumbnail": _thumbnail_url(entry.get("thumbnail"))
+                or f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
                 "duration": _duration(entry.get("duration")),
             }
         )
@@ -303,8 +336,13 @@ class Speaker:
         with closing(_connect(self.database_path)) as db:
             player = db.execute("SELECT * FROM player WHERE singleton = 1").fetchone()
             queue = db.execute("SELECT * FROM queue ORDER BY position, id").fetchall()
+        tracks = []
+        for row in queue:
+            track = dict(row)
+            track["thumbnail"] = _thumbnail_path(track["url"])
+            tracks.append(track)
         return {
-            "queue": [dict(row) for row in queue],
+            "queue": tracks,
             "current_id": player["current_id"],
             "status": player["status"],
             "volume": player["volume"],
@@ -496,18 +534,49 @@ def _wifi_request(helper, payload):
     return response
 
 
+def _audio_request(helper, payload):
+    try:
+        result = subprocess.run(
+            ["sudo", "-n", helper],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            timeout=40,
+        )
+    except FileNotFoundError as exc:
+        raise ApiError("La sélection audio nécessite l'installation Raspberry Pi prévue.", 503) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ApiError("Le délai de configuration audio a expiré.", 504) from exc
+    try:
+        response = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise ApiError("Le service audio a renvoyé une réponse invalide.", 502) from exc
+    if result.returncode or not response.get("ok"):
+        raise ApiError(response.get("error", "Impossible de configurer la sortie audio."), 502)
+    return response
+
+
 def create_app(config=None, controller=None):
     app = Flask(__name__)
     app.config.from_mapping(
         DATABASE_PATH=DATABASE_PATH,
         YTDLP_BINARY=YTDLP_BINARY,
         WIFI_HELPER=WIFI_HELPER,
+        AUDIO_HELPER=ADMIN_AUDIO_HELPER,
+        ADMIN_PASSWORD_HASH=ADMIN_PASSWORD_HASH,
+        SECRET_KEY=ADMIN_SECRET_KEY,
         START_MONITOR=os.environ.get("YOUPI_START_MONITOR") == "1",
         WIFI_REQUEST=_wifi_request,
+        AUDIO_REQUEST=_audio_request,
         SEARCH_PROVIDER=None,
     )
     if config:
         app.config.update(config)
+    app.secret_key = app.config["SECRET_KEY"]
+    app.config.update(
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+    )
     _initialize_database(app.config["DATABASE_PATH"])
     speaker = Speaker(
         app.config["DATABASE_PATH"],
@@ -523,9 +592,105 @@ def create_app(config=None, controller=None):
     def handle_playback_error(error):
         return jsonify({"error": str(error)}), 502
 
+    @app.before_request
+    def protect_admin_posts():
+        if request.method != "POST" or not (
+            request.path.startswith("/api/admin/")
+            or request.endpoint in {"admin_login", "admin_logout"}
+        ):
+            return None
+        if not app.secret_key:
+            raise ApiError("L’accès administrateur n’est pas configuré.", 503)
+        if request.path.startswith("/api/admin/") and not session.get("admin_authenticated"):
+            raise ApiError("Authentification administrateur requise.", 401)
+        expected = session.get("csrf_token", "")
+        supplied = (
+            request.headers.get("X-CSRF-Token", "")
+            if request.path.startswith("/api/admin/")
+            else request.form.get("csrf_token", "")
+        )
+        if not expected or not hmac.compare_digest(expected, supplied):
+            raise ApiError("La session a expiré. Rechargez la page puis réessayez.", 400)
+        return None
+
+    def admin_page_required(view):
+        @wraps(view)
+        def wrapped(*args, **kwargs):
+            if not app.secret_key or not app.config["ADMIN_PASSWORD_HASH"]:
+                raise ApiError("L’accès administrateur n’est pas configuré.", 503)
+            if not session.get("admin_authenticated"):
+                return redirect(url_for("admin_login"))
+            return view(*args, **kwargs)
+
+        return wrapped
+
+    def admin_api_required(view):
+        @wraps(view)
+        def wrapped(*args, **kwargs):
+            if not app.secret_key or not app.config["ADMIN_PASSWORD_HASH"]:
+                raise ApiError("L’accès administrateur n’est pas configuré.", 503)
+            if not session.get("admin_authenticated"):
+                raise ApiError("Authentification administrateur requise.", 401)
+            return view(*args, **kwargs)
+
+        return wrapped
+
     @app.route("/")
     def index():
         return render_template("index.html")
+
+    @app.route("/admin/login", methods=["GET", "POST"])
+    def admin_login():
+        if not app.secret_key or not app.config["ADMIN_PASSWORD_HASH"]:
+            return "Accès administrateur non configuré.", 503
+        if session.get("admin_authenticated") and request.method == "GET":
+            return redirect(url_for("settings"))
+        if request.method == "POST":
+            password = request.form.get("password", "")
+            if not check_password_hash(app.config["ADMIN_PASSWORD_HASH"], password):
+                return render_template(
+                    "admin_login.html",
+                    csrf_token=session.get("csrf_token", ""),
+                    error="Mot de passe incorrect.",
+                ), 401
+            session.clear()
+            session["admin_authenticated"] = True
+            session["csrf_token"] = secrets.token_urlsafe(32)
+            return redirect(url_for("settings"))
+        session.setdefault("csrf_token", secrets.token_urlsafe(32))
+        return render_template("admin_login.html", csrf_token=session["csrf_token"], error="")
+
+    @app.route("/admin/logout", methods=["POST"])
+    def admin_logout():
+        session.clear()
+        return redirect(url_for("index"))
+
+    @app.route("/settings")
+    @admin_page_required
+    def settings():
+        return render_template("settings.html", csrf_token=session["csrf_token"])
+
+    @app.route("/api/thumbnail/<video_id>")
+    def youtube_thumbnail(video_id):
+        if not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", video_id):
+            raise ApiError("Miniature YouTube invalide.", 404)
+        image_request = Request(
+            f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
+            headers={"User-Agent": "YouPi/1.0"},
+        )
+        try:
+            with urlopen(image_request, timeout=5) as response:
+                content_type = response.headers.get_content_type()
+                image = response.read(4 * 1024 * 1024 + 1)
+        except (HTTPError, URLError, TimeoutError) as exc:
+            raise ApiError("La miniature YouTube est momentanément indisponible.", 502) from exc
+        if content_type != "image/jpeg" or len(image) > 4 * 1024 * 1024:
+            raise ApiError("Réponse de miniature YouTube invalide.", 502)
+        return Response(
+            image,
+            mimetype=content_type,
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
 
     @app.route("/api/state")
     def get_state():
@@ -540,6 +705,8 @@ def create_app(config=None, controller=None):
             if provider
             else _search_youtube(data.get("query"), app.config["YTDLP_BINARY"])
         )
+        for track in results:
+            track["thumbnail"] = _thumbnail_path(track.get("url"))
         return jsonify({"results": results})
 
     @app.route("/api/queue", methods=["POST"])
@@ -594,12 +761,14 @@ def create_app(config=None, controller=None):
         speaker.set_volume(data.get("volume"))
         return jsonify({"ok": True})
 
-    @app.route("/api/wifi/networks")
+    @app.route("/api/admin/wifi/networks")
+    @admin_api_required
     def wifi_networks():
         result = app.config["WIFI_REQUEST"](app.config["WIFI_HELPER"], {"action": "scan"})
         return jsonify({"networks": result.get("networks", [])})
 
-    @app.route("/api/wifi/connect", methods=["POST"])
+    @app.route("/api/admin/wifi/connect", methods=["POST"])
+    @admin_api_required
     def wifi_connect():
         data = request.get_json(silent=True) or {}
         ssid = data.get("ssid")
@@ -625,6 +794,26 @@ def create_app(config=None, controller=None):
         )
         return jsonify({"ok": True, "message": result.get("message", "Réseau Wi-Fi configuré.")})
 
+    @app.route("/api/admin/audio/outputs")
+    @admin_api_required
+    def audio_outputs():
+        return jsonify(
+            app.config["AUDIO_REQUEST"](app.config["AUDIO_HELPER"], {"action": "list"})
+        )
+
+    @app.route("/api/admin/audio/output", methods=["POST"])
+    @admin_api_required
+    def set_audio_output():
+        data = request.get_json(silent=True) or {}
+        device = data.get("device")
+        if not isinstance(device, str) or len(device) > 32:
+            raise ApiError("Sortie audio invalide.")
+        result = app.config["AUDIO_REQUEST"](
+            app.config["AUDIO_HELPER"],
+            {"action": "set", "device": device},
+        )
+        return jsonify(result)
+
     if app.config["START_MONITOR"]:
         def watch_playback():
             while True:
@@ -648,4 +837,4 @@ app = create_app()
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=8080, debug=False, threaded=True)
+    app.run(host="0.0.0.0", port=int(os.environ.get("YOUPI_PORT", "80")), debug=False, threaded=True)

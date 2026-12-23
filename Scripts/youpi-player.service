@@ -8,9 +8,10 @@ User=youpi
 Group=youpi
 SupplementaryGroups=audio
 Environment=HOME=/var/lib/youpi
+EnvironmentFile=/etc/youpi/audio.env
 StateDirectory=youpi
 CacheDirectory=youpi
-ExecStart=/usr/bin/cvlc --no-video -I telnet --telnet-host 127.0.0.1 --telnet-port 5824 --aout alsa --alsa-audio-device default
+ExecStart=/usr/bin/cvlc --no-video -I telnet --telnet-host 127.0.0.1 --telnet-port 5824 --aout alsa --alsa-audio-device=${YOUPI_ALSA_DEVICE}
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
