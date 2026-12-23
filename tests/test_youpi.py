@@ -173,6 +173,8 @@ class YouPiApiTests(unittest.TestCase):
         self.assertIn("HOME=/var/lib/youpi", service)
         self.assertIn("EnvironmentFile=/etc/youpi/audio.env", service)
         web_service = (root / "Scripts" / "youpi.service").read_text()
+        self.assertIn("Wants=youpi-player.service", web_service)
+        self.assertNotIn("Requires=youpi-player.service", web_service)
         self.assertIn("AmbientCapabilities=CAP_NET_BIND_SERVICE", web_service)
         self.assertNotIn("NoNewPrivileges=true", web_service)
         self.assertNotIn("CapabilityBoundingSet=", web_service)
@@ -365,6 +367,33 @@ class YouPiApiTests(unittest.TestCase):
             self.audio_calls[-1],
             {"action": "set", "device": "plughw:0,0"},
         )
+
+    @patch("webflask.youpi.subprocess.run")
+    def test_admin_audio_apply_returns_safe_helper_errors(self, run):
+        self.login_admin()
+        self.app.config["AUDIO_REQUEST"] = _audio_request
+        run.return_value = subprocess.CompletedProcess(
+            ["sudo"],
+            1,
+            stdout='{"ok":false,"error":"VLC n’a pas pu appliquer cette sortie audio."}',
+            stderr="internal detail that must not be returned",
+        )
+        page = self.client.get("/settings")
+        csrf = re.search(rb'name="csrf-token" content="([^"]+)"', page.data).group(1).decode()
+        with self.assertLogs("webflask.youpi", level="ERROR") as logs:
+            response = self.client.post(
+                "/api/admin/audio/output",
+                json={"device": "plughw:0,0"},
+                headers={"X-CSRF-Token": csrf},
+            )
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(
+            response.json["error"],
+            "VLC n’a pas pu appliquer cette sortie audio.",
+        )
+        self.assertNotIn("internal detail", response.get_data(as_text=True))
+        self.assertIn("audio helper failed", logs.output[0])
+        run.assert_called_once()
 
     @patch("webflask.youpi.subprocess.run")
     def test_sudo_helper_failures_return_safe_diagnostics_for_both_settings_apis(self, run):

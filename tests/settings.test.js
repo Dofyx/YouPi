@@ -10,7 +10,12 @@ class Element {
     this.children = [];
     this.dataset = {};
     this.listeners = {};
-    this.classList = { toggle() {} };
+    this.classList = {
+      error: false,
+      toggle(name, enabled) {
+        this[name] = enabled;
+      },
+    };
     this.disabled = false;
     this.textContent = "";
     this._value = "";
@@ -73,6 +78,7 @@ test("groups audio outputs and applies the selected output through the admin API
     { id: "plughw:1,0", kind: "USB", label: "USB — DAC" },
   ];
   const requests = [];
+  let nextApplyFailure;
   const document = {
     querySelector(selector) {
       if (selector === 'meta[name="csrf-token"]') return { content: "test-csrf" };
@@ -84,6 +90,12 @@ test("groups audio outputs and applies the selected output through the admin API
   };
   const fetch = async (url, options = {}) => {
     requests.push({ url, options });
+    if (url === "/api/admin/audio/output" && nextApplyFailure) {
+      const failure = nextApplyFailure;
+      nextApplyFailure = null;
+      if (failure instanceof Error) throw failure;
+      return { ok: false, json: async () => ({ error: failure }) };
+    }
     const data =
       url === "/api/admin/audio/outputs"
         ? {
@@ -139,4 +151,19 @@ test("groups audio outputs and applies the selected output through the admin API
   assert.deepEqual(JSON.parse(applyRequest.options.body), { device: "plughw:1,0" });
   assert.equal(audioOutput.dataset.selected, "plughw:1,0");
   assert.equal(elements.get("#audio-message").textContent, "Sortie audio enregistrée. Le lecteur a redémarré.");
+
+  audioOutput.value = "plughw:0,0";
+  nextApplyFailure = "VLC n’a pas pu appliquer cette sortie audio.";
+  await elements.get("#audio-form").listeners.submit({ preventDefault() {} });
+  assert.equal(audioOutput.dataset.selected, "plughw:1,0");
+  assert.equal(elements.get("#audio-message").textContent, "VLC n’a pas pu appliquer cette sortie audio.");
+  assert.equal(elements.get("#audio-message").classList.error, true);
+
+  audioOutput.value = "plughw:0,0";
+  nextApplyFailure = new TypeError("NetworkError when attempting to fetch resource");
+  await elements.get("#audio-form").listeners.submit({ preventDefault() {} });
+  assert.equal(
+    elements.get("#audio-message").textContent,
+    "NetworkError when attempting to fetch resource",
+  );
 });

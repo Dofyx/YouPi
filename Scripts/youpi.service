@@ -1,7 +1,7 @@
 [Unit]
 Description=YouPi community speaker web app
 After=NetworkManager.service youpi-player.service
-Requires=youpi-player.service
+Wants=youpi-player.service
 
 [Service]
 Type=simple

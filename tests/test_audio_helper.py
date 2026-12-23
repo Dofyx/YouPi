@@ -40,6 +40,30 @@ class AudioHelperTests(unittest.TestCase):
             self.assertEqual(config.read_text(), "YOUPI_ALSA_DEVICE=default\n")
             run.assert_not_called()
 
+    def test_successful_output_change_restarts_player_and_returns_json_data(self):
+        outputs = [{"id": "plughw:0,0", "kind": "Jack", "label": "Jack — Pi"}]
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "audio.env"
+            config.write_text("YOUPI_ALSA_DEVICE=default\n")
+            with patch.object(audio_helper, "CONFIG_PATH", config), patch.object(
+                audio_helper, "detect_outputs", return_value=outputs
+            ), patch.object(
+                audio_helper.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(["systemctl"], 0),
+            ) as run:
+                result = audio_helper.set_output("plughw:0,0")
+            self.assertEqual(result["selected"], "plughw:0,0")
+            self.assertTrue(result["selected_available"])
+            self.assertEqual(config.read_text(), "YOUPI_ALSA_DEVICE=plughw:0,0\n")
+            run.assert_called_once_with(
+                ["systemctl", "restart", "youpi-player.service"],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+
     def test_audio_restart_failure_restores_previous_output(self):
         outputs = [{"id": "plughw:0,0", "kind": "Jack", "label": "Jack — Pi"}]
         with tempfile.TemporaryDirectory() as directory:
