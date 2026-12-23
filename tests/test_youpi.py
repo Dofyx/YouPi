@@ -320,6 +320,37 @@ class YouPiApiTests(unittest.TestCase):
             [second, first],
         )
 
+    def test_clear_queue_stops_playback_and_resets_current_track(self):
+        current = self.add_track("En cours", "AbCdEf12345")
+        self.add_track("À suivre", "ZyXwVu98765")
+        self.assertEqual(self.client.post("/api/player/play").status_code, 200)
+        self.assertEqual(self.client.get("/api/state").json["current_id"], current)
+
+        response = self.client.post("/api/queue/clear")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json, {"ok": True})
+        state = self.client.get("/api/state").json
+        self.assertEqual(state["queue"], [])
+        self.assertIsNone(state["current_id"])
+        self.assertEqual(state["status"], "stopped")
+        self.assertEqual(self.controller.commands[-1], ("stop",))
+
+    def test_clear_queue_only_accepts_post_and_keeps_state_if_stop_fails(self):
+        track_id = self.add_track("En cours", "AbCdEf12345")
+        self.client.post("/api/player/play")
+
+        self.assertEqual(self.client.get("/api/queue/clear").status_code, 405)
+        self.controller.stop = Mock(side_effect=RuntimeError("Le lecteur est indisponible."))
+        failed = self.client.post("/api/queue/clear")
+
+        self.assertEqual(failed.status_code, 502)
+        self.assertEqual(failed.json["error"], "Le lecteur est indisponible.")
+        state = self.client.get("/api/state").json
+        self.assertEqual([track["id"] for track in state["queue"]], [track_id])
+        self.assertEqual(state["current_id"], track_id)
+        self.assertEqual(state["status"], "playing")
+
     @patch("webflask.youpi.subprocess.run")
     def test_play_api_waits_for_a_delayed_playlist_entry(self, run):
         track_id = self.add_track("Delayed VLC entry", "AbCdEf12345")
@@ -354,7 +385,19 @@ class YouPiApiTests(unittest.TestCase):
 
     def test_queue_survives_application_restart_and_interface_is_served(self):
         track_id = self.add_track("Persistant", "AbCdEf12345")
-        self.assertEqual(self.client.get("/").status_code, 200)
+        page = self.client.get("/")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"/static/svg/youpi-mode-sombre.svg", page.data)
+        self.assertIn(b"/static/svg/youpi-favicon-cercle.svg", page.data)
+        self.assertIn(b'id="clear-queue"', page.data)
+        favicon = self.client.get("/static/svg/youpi-favicon-cercle.svg")
+        wordmark = self.client.get("/static/svg/youpi-mode-sombre.svg")
+        try:
+            self.assertEqual(favicon.mimetype, "image/svg+xml")
+            self.assertEqual(wordmark.mimetype, "image/svg+xml")
+        finally:
+            favicon.close()
+            wordmark.close()
         restarted = create_app(
             {
                 "TESTING": True,

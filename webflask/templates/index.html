@@ -5,15 +5,15 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#111312">
     <title>YouPi — enceinte communautaire</title>
-    <link rel="icon" href="/static/youpi.png">
+    <link rel="icon" type="image/svg+xml" href="/static/svg/youpi-favicon-cercle.svg">
+    <link rel="icon" type="image/png" href="/static/youpi.png" sizes="32x32">
     <link rel="stylesheet" href="/static/style.css">
     <script src="/static/app.js" defer></script>
   </head>
   <body>
     <header class="topbar">
       <a class="brand" href="/" aria-label="YouPi, accueil">
-        <img src="/static/youpi.png" alt="">
-        <span>YouPi</span>
+        <img src="/static/svg/youpi-mode-sombre.svg" alt="">
       </a>
       <a class="settings-link" href="/settings">Settings</a>
       <span class="network-status"><span class="status-dot"></span> Enceinte locale</span>
@@ -68,7 +68,10 @@
               <p class="eyebrow">LA SÉLECTION DU GROUPE</p>
               <h2 id="queue-heading">File d’attente <span id="queue-count" class="count">0</span></h2>
             </div>
-            <span id="queue-caption" class="muted"></span>
+            <div class="queue-heading-actions">
+              <span id="queue-caption" class="muted"></span>
+              <button id="clear-queue" class="small-button clear-queue-button" type="button" aria-label="Vider toute la file" title="Vider toute la file" disabled>Vider</button>
+            </div>
           </div>
           <ol id="queue-list" class="queue-list"></ol>
           <p id="queue-empty" class="empty-state">La file est vide. Ajoutez le premier morceau !</p>

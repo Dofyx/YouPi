@@ -1,5 +1,7 @@
 # YouPi — enceinte communautaire
 
+<p><img src="webflask/static/svg/youpi-mode-sombre.svg" alt="Logo YouPi" width="310"></p>
+
 YouPi transforme un Raspberry Pi 3 en enceinte partagee. Toute personne connectee au meme reseau local peut rechercher des titres YouTube, les ajouter a la file, la reordonner et piloter le lecteur depuis un ordinateur ou un telephone. Aucun compte n'est necessaire; l'application n'est pas concue pour etre exposee sur Internet.
 
 ## Materiel et systeme pris en charge
@@ -34,9 +36,9 @@ Si le mot de passe administrateur initial a ete perdu, supprimez uniquement `/et
 ## Utilisation
 
 - **Recherche YouTube** : la recherche affiche les titres et les pochettes; ajoutez un resultat a la file partagee.
-- **File** : consultez les titres, deplacez-les vers le haut ou le bas, ou retirez-les.
+- **File** : consultez les titres, deplacez-les vers le haut ou le bas, retirez un titre ou videz toute la file. Le bouton de reinitialisation demande confirmation, supprime tous les titres et arrete le morceau en cours.
 - **Lecteur** : lecture, pause/reprise, arret, morceau precedent/suivant et volume.
-- **Miniatures** : elles sont servies par l'enceinte via une route locale mise en cache par le navigateur; les telephones connectes au point d'acces de secours n'ont pas besoin d'un acces direct a YouTube.
+- **Miniatures** : la pochette du lecteur est affichee au format 16:9 sans deformation; les images sont servies par l'enceinte via une route locale mise en cache par le navigateur.
 - **Settings** : l'administrateur peut configurer le Wi-Fi et choisir une sortie ALSA detectee (jack, HDMI ou USB). Le lecteur redemarre lorsqu'on change la sortie audio; une sortie debranchee est signalee au lieu d'etre selectionnee silencieusement.
 - L'interface est adaptee aux telephones et aux ordinateurs; elle actualise l'etat de lecture automatiquement.
 
@@ -83,4 +85,4 @@ python3 -m unittest discover -s tests
 
 ## API locale
 
-Les routes publiques JSON incluent `GET /api/state`, `POST /api/search`, `POST /api/queue`, `POST /api/player/{play,pause,stop,next,previous}`, `POST /api/volume`, `DELETE /api/queue/<id>` et `POST /api/queue/<id>/move`. Les routes d'administration (`/api/admin/wifi/*` et `/api/admin/audio/*`) exigent une session administrateur.
+Les routes publiques JSON incluent `GET /api/state`, `POST /api/search`, `POST /api/queue`, `POST /api/queue/clear`, `POST /api/player/{play,pause,stop,next,previous}`, `POST /api/volume`, `DELETE /api/queue/<id>` et `POST /api/queue/<id>/move`. Les routes d'administration (`/api/admin/wifi/*` et `/api/admin/audio/*`) exigent une session administrateur.

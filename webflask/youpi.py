@@ -506,6 +506,17 @@ class Speaker:
             if was_current and was_playing and has_remaining_tracks:
                 self.play()
 
+    def clear_queue(self):
+        with self.lock:
+            self.controller.stop()
+            with closing(_connect(self.database_path)) as db:
+                db.execute("DELETE FROM queue")
+                db.execute(
+                    "UPDATE player SET current_id = NULL, status = 'stopped', started_at = 0 "
+                    "WHERE singleton = 1"
+                )
+                db.commit()
+
     def move(self, track_id, target):
         with self.lock:
             with closing(_connect(self.database_path)) as db:
@@ -786,6 +797,11 @@ def create_app(config=None, controller=None):
             db.commit()
             track_id = cursor.lastrowid
         return jsonify({"id": track_id}), 201
+
+    @app.route("/api/queue/clear", methods=["POST"])
+    def clear_queue():
+        speaker.clear_queue()
+        return jsonify({"ok": True})
 
     @app.route("/api/queue/<int:track_id>", methods=["DELETE"])
     def remove_from_queue(track_id):

@@ -156,6 +156,7 @@ function renderState(state) {
   $("#queue-count").textContent = state.queue.length;
   $("#queue-caption").textContent = state.queue.length ? `${state.queue.length} titre${state.queue.length > 1 ? "s" : ""}` : "";
   $("#queue-empty").hidden = state.queue.length > 0;
+  $("#clear-queue").disabled = state.queue.length === 0;
   const list = $("#queue-list");
   list.replaceChildren(...state.queue.map((track, index) => renderQueueItem(track, index, state)));
 }
@@ -211,6 +212,24 @@ document.querySelectorAll("[data-player]").forEach((button) => {
       notify(error.message);
     }
   });
+});
+
+$("#clear-queue").addEventListener("click", async () => {
+  if (!currentState?.queue.length) return;
+  if (!window.confirm(
+    "Vider toute la file ? Tous les titres seront supprimés et la lecture en cours sera arrêtée.",
+  )) return;
+  const button = $("#clear-queue");
+  button.disabled = true;
+  try {
+    await api("/api/queue/clear", { method: "POST" });
+    notify("File vidée et lecture arrêtée");
+    await refreshState();
+  } catch (error) {
+    notify(error.message);
+  } finally {
+    button.disabled = currentState?.queue.length === 0;
+  }
 });
 
 $("#volume").addEventListener("input", (event) => {
