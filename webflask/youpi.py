@@ -261,11 +261,22 @@ class VlcController:
             message = (exc.stderr or "").strip().splitlines()
             raise RuntimeError(message[-1][:240] if message else "Impossible de lire ce titre.") from exc
         stream_url = next((line.strip() for line in result.stdout.splitlines() if line.strip()), None)
-        if not stream_url or urlparse(stream_url).scheme not in {"http", "https"}:
+        if (
+            not stream_url
+            or urlparse(stream_url).scheme not in {"http", "https"}
+            or any(character.isspace() or ord(character) < 33 for character in stream_url)
+            or '"' in stream_url
+        ):
             raise RuntimeError("yt-dlp n'a pas fourni de flux audio lisible.")
         self.command("stop")
         self.command("clear")
-        self.command(f'add "{stream_url}"')
+        # VLC's Lua Telnet `add` handler treats quotes as part of the URI.
+        self.command(f"add {stream_url}")
+        playlist = self.command("playlist")
+        if not re.search(r"^\|\s*\*?\d+\s+-\s+", playlist, re.MULTILINE):
+            raise RuntimeError(
+                "VLC n'a pas ajouté le flux à sa file. Vérifiez le journal VLC après la commande add."
+            )
         self.command("play")
 
     def pause(self):
@@ -448,10 +459,19 @@ class Speaker:
 
     def monitor(self):
         player = self._player()
-        if player["status"] != "playing" or time.time() - player["started_at"] < 15:
-            return
+        elapsed = time.time() - player["started_at"]
+        if player["status"] != "playing" or elapsed < 15:
+            return None
         if not self.controller.is_playing():
+            track = self._track(player["current_id"])
+            ended_as_expected = (
+                track is not None
+                and track["duration"] > 0
+                and elapsed >= track["duration"] - 3
+            )
             self.next()
+            return None if ended_as_expected else (track["title"] if track else "titre inconnu")
+        return None
 
 
 def _wifi_request(helper, payload):
@@ -610,7 +630,13 @@ def create_app(config=None, controller=None):
             while True:
                 time.sleep(3)
                 try:
-                    speaker.monitor()
+                    stopped_track = speaker.monitor()
+                    if stopped_track:
+                        app.logger.warning(
+                            "VLC stopped before reporting playback complete for %r; "
+                            "check the VLC input and audio-output logs",
+                            stopped_track,
+                        )
                 except Exception:
                     app.logger.exception("Échec du suivi de lecture VLC")
 

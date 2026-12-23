@@ -27,6 +27,8 @@ L'installation detecte le nom de version du systeme et accepte Raspberry Pi OS T
 
 Le point d'acces **YouPi-Setup** est un reseau de secours. Un reseau enregistre est prefere; si aucun reseau enregistre n'est disponible, le point d'acces est utilise. Il n'y a pas de portail captif: sur le reseau temporaire, il faut ouvrir l'adresse ci-dessus dans le navigateur. Les appareils peuvent avertir que le point d'acces n'a pas Internet; choisissez de rester connecte.
 
+Pour mettre a jour une installation existante, mettez le depot a jour puis relancez `sudo ./Scripts/install.sh`. L'installateur regenere le mot de passe de controle VLC et redemarre les services; il n'est plus place dans les arguments du processus VLC.
+
 ## Utilisation
 
 - **Recherche YouTube** : la recherche affiche les titres et les pochettes; ajoutez un resultat a la file partagee.
@@ -46,6 +48,15 @@ journalctl -u youpi -u youpi-player -f
 ```
 
 Le point d'acces est gere par le profil NetworkManager `YouPi-Setup`; son mot de passe se trouve dans `/etc/youpi/ap-password` (lecture root uniquement). La sortie jack se regle dans `raspi-config`. VLC recoit les flux audio YouTube prepares par yt-dlp et le navigateur ne lit pas le son.
+
+Si une commande de lecture echoue, l'API renvoie une erreur HTTP non-200 avec son diagnostic. Pour examiner VLC sur le Pi :
+
+```sh
+sudo journalctl -u youpi -u youpi-player --since "10 minutes ago" --no-pager
+sudo systemctl status youpi-player --no-pager
+```
+
+Le service de lecture garde son secret Telnet dans le fichier de configuration VLC, pas dans sa ligne de commande. Les installations anterieures avaient le secret dans les arguments du processus : mettre a jour puis relancer l'installateur le remplace et redemarre VLC.
 
 Pour lancer l'application hors du service systemd depuis un environnement de developpement :
 

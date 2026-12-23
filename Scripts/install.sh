@@ -43,11 +43,15 @@ if [ ! -x /opt/youpi/venv/bin/python ]; then
 fi
 /opt/youpi/venv/bin/pip install --disable-pip-version-check --no-cache-dir -r "$ROOT_DIR/requirements.txt"
 
-if [ ! -f /etc/youpi/player.env ]; then
-    VLC_PASSWORD=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
-    printf 'YOUPI_VLC_PASSWORD=%s\n' "$VLC_PASSWORD" > /etc/youpi/player.env
-    chmod 600 /etc/youpi/player.env
-fi
+VLC_PASSWORD=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
+umask 077
+printf 'YOUPI_VLC_PASSWORD=%s\n' "$VLC_PASSWORD" > /etc/youpi/player.env
+chmod 600 /etc/youpi/player.env
+install -d -o youpi -g youpi -m 700 /var/lib/youpi/.config/vlc
+printf 'telnet-password=%s\n' "$VLC_PASSWORD" > /var/lib/youpi/.config/vlc/vlcrc
+chown youpi:youpi /var/lib/youpi/.config/vlc/vlcrc
+chmod 600 /var/lib/youpi/.config/vlc/vlcrc
+unset VLC_PASSWORD
 
 if [ ! -f /etc/youpi/ap-password ]; then
     python3 -c 'import secrets; print(secrets.token_urlsafe(15))' > /etc/youpi/ap-password
@@ -80,6 +84,7 @@ install -o root -g root -m 644 "$SCRIPT_DIR/youpi-player.service" /etc/systemd/s
 install -o root -g root -m 644 "$SCRIPT_DIR/youpi.service" /etc/systemd/system/youpi.service
 systemctl daemon-reload
 systemctl enable --now youpi-player.service youpi.service
+systemctl restart youpi-player.service youpi.service
 
 echo
 echo "YouPi est installé. Point d’accès de première connexion :"

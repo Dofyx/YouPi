@@ -7,7 +7,7 @@ import time
 from contextlib import closing
 from unittest.mock import patch
 
-from webflask.youpi import _search_youtube, create_app
+from webflask.youpi import VlcController, _search_youtube, create_app
 
 
 class FakeController:
@@ -93,6 +93,56 @@ class YouPiApiTests(unittest.TestCase):
         self.assertEqual(run.call_args.args[0][0:2], ["yt-dlp", "--no-warnings"])
         self.assertEqual(run.call_args.kwargs["check"], True)
 
+    @patch("webflask.youpi.subprocess.run")
+    def test_vlc_adds_long_stream_url_without_quotes_and_checks_playlist(self, run):
+        stream_url = "https://audio.example.invalid/stream?" + "token=" + ("x" * 1400)
+        run.return_value.stdout = stream_url + "\n"
+        controller = VlcController(ytdlp_binary="yt-dlp")
+        commands = []
+
+        def fake_command(command):
+            commands.append(command)
+            if command == "playlist":
+                return "|*1 - YouTube stream\r\n"
+            return ""
+
+        controller.command = fake_command
+        controller.play("https://www.youtube.com/watch?v=AbCdEf12345")
+
+        self.assertIn(f"add {stream_url}", commands)
+        self.assertNotIn(f'add "{stream_url}"', commands)
+        self.assertEqual(commands[-2:], ["playlist", "play"])
+
+    @patch("webflask.youpi.subprocess.run")
+    def test_vlc_does_not_start_playback_when_playlist_add_was_rejected(self, run):
+        stream_url = "https://audio.example.invalid/stream?token=long-signed-url"
+        run.return_value.stdout = stream_url + "\n"
+        controller = VlcController(ytdlp_binary="yt-dlp")
+        commands = []
+
+        def fake_command(command):
+            commands.append(command)
+            if command == "playlist":
+                return "+----[ Playlist ]\r\n+----[ End of playlist ]\r\n"
+            return ""
+
+        controller.command = fake_command
+        with self.assertRaisesRegex(RuntimeError, "VLC n'a pas ajouté le flux") as error:
+            controller.play("https://www.youtube.com/watch?v=AbCdEf12345")
+        self.assertNotIn("play", commands)
+        self.assertNotIn(stream_url, str(error.exception))
+
+    def test_vlc_service_does_not_expose_telnet_password_in_command_line(self):
+        root = Path(__file__).parents[1]
+        service = (root / "Scripts" / "youpi-player.service").read_text()
+        exec_start = next(line for line in service.splitlines() if line.startswith("ExecStart="))
+        self.assertNotIn("password", exec_start.lower())
+        self.assertNotIn("EnvironmentFile=", service)
+        self.assertIn("HOME=/var/lib/youpi", service)
+        installer = (root / "Scripts" / "install.sh").read_text()
+        self.assertIn("telnet-password=%s", installer)
+        self.assertIn("/var/lib/youpi/.config/vlc/vlcrc", installer)
+
     def test_search_add_reorder_and_remove_shared_queue(self):
         search = self.client.post("/api/search", json={"query": "jazz"})
         self.assertEqual(search.status_code, 200)
@@ -147,6 +197,18 @@ class YouPiApiTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/player/stop").status_code, 200)
         self.assertEqual(self.client.get("/api/state").json["status"], "stopped")
 
+    def test_player_start_surfaces_vlc_rejection_instead_of_reporting_success(self):
+        self.add_track("Premier", "AbCdEf12345")
+
+        def fail_to_play(url):
+            raise RuntimeError("VLC n'a pas ajouté le flux à sa file.")
+
+        self.controller.play = fail_to_play
+        response = self.client.post("/api/player/play")
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("VLC n'a pas ajouté le flux", response.json["error"])
+        self.assertEqual(self.client.get("/api/state").json["status"], "stopped")
+
     def test_rejects_non_youtube_links_and_out_of_range_volume(self):
         response = self.client.post(
             "/api/queue",
@@ -185,8 +247,9 @@ class YouPiApiTests(unittest.TestCase):
             db.execute("UPDATE player SET started_at = ? WHERE singleton = 1", (time.time() - 20,))
             db.commit()
 
-        self.app.extensions["youpi_speaker"].monitor()
+        stopped_track = self.app.extensions["youpi_speaker"].monitor()
         state = self.client.get("/api/state").json
+        self.assertEqual(stopped_track, "Premier")
         self.assertEqual(state["current_id"], second)
         self.assertEqual(state["status"], "playing")
         self.assertEqual(
