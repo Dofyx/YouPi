@@ -1,5 +1,6 @@
 import json
 import re
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,7 +10,14 @@ from contextlib import closing
 from unittest.mock import Mock, patch
 from werkzeug.security import generate_password_hash
 
-from webflask.youpi import VlcController, _search_youtube, create_app
+from webflask.youpi import (
+    ApiError,
+    VlcController,
+    _audio_request,
+    _search_youtube,
+    _wifi_request,
+    create_app,
+)
 
 
 class FakeController:
@@ -166,9 +174,22 @@ class YouPiApiTests(unittest.TestCase):
         self.assertIn("EnvironmentFile=/etc/youpi/audio.env", service)
         web_service = (root / "Scripts" / "youpi.service").read_text()
         self.assertIn("AmbientCapabilities=CAP_NET_BIND_SERVICE", web_service)
+        self.assertNotIn("NoNewPrivileges=true", web_service)
+        self.assertNotIn("CapabilityBoundingSet=", web_service)
+        self.assertIn("ReadWritePaths=/var/lib/youpi /etc/youpi", web_service)
         installer = (root / "Scripts" / "install.sh").read_text()
         self.assertIn("YOUPI_ADMIN_PASSWORD_HASH", installer)
         self.assertIn("chmod 600 /etc/youpi/admin.env", installer)
+        self.assertIn("install -d -o root -g root -m 755 /etc/youpi", installer)
+        self.assertIn(
+            'install -o root -g root -m 755 "$SCRIPT_DIR/wifi-helper.py"',
+            installer,
+        )
+        self.assertIn(
+            'install -o root -g root -m 755 "$SCRIPT_DIR/audio-helper.py"',
+            installer,
+        )
+        self.assertIn('wifi-helper "", /usr/local/lib/youpi/audio-helper ""', installer)
         self.assertIn(
             'port=int(os.environ.get("YOUPI_PORT", "80"))',
             (root / "webflask" / "youpi.py").read_text(),
@@ -344,6 +365,53 @@ class YouPiApiTests(unittest.TestCase):
             self.audio_calls[-1],
             {"action": "set", "device": "plughw:0,0"},
         )
+
+    @patch("webflask.youpi.subprocess.run")
+    def test_sudo_helper_failures_return_safe_diagnostics_for_both_settings_apis(self, run):
+        self.login_admin()
+        self.app.config["WIFI_REQUEST"] = _wifi_request
+        self.app.config["AUDIO_REQUEST"] = _audio_request
+        run.side_effect = [
+            subprocess.CompletedProcess(
+                ["sudo"],
+                1,
+                stdout="",
+                stderr='sudo: The "no new privileges" flag is set; hidden-wifi-secret',
+            ),
+            subprocess.CompletedProcess(
+                ["sudo"],
+                1,
+                stdout="",
+                stderr="sudo: a password is required; hidden-audio-secret",
+            ),
+        ]
+
+        wifi = self.client.get("/api/admin/wifi/networks")
+        audio = self.client.get("/api/admin/audio/outputs")
+        self.assertEqual(wifi.status_code, 502)
+        self.assertIn("NoNewPrivileges", wifi.json["error"])
+        self.assertNotIn("hidden-wifi-secret", wifi.json["error"])
+        self.assertEqual(audio.status_code, 502)
+        self.assertIn("NOPASSWD", audio.json["error"])
+        self.assertNotIn("hidden-audio-secret", audio.json["error"])
+        self.assertEqual(run.call_args_list[0].args[0], ["sudo", "-n", self.app.config["WIFI_HELPER"]])
+        self.assertEqual(run.call_args_list[1].args[0], ["sudo", "-n", self.app.config["AUDIO_HELPER"]])
+
+    @patch("webflask.youpi.subprocess.run")
+    def test_helper_error_redacts_wifi_password(self, run):
+        run.return_value = subprocess.CompletedProcess(
+            ["sudo"],
+            1,
+            stdout=json.dumps({"ok": False, "error": "failed for hidden-wifi-secret"}),
+            stderr="",
+        )
+        with self.assertRaises(ApiError) as error:
+            _wifi_request(
+                self.app.config["WIFI_HELPER"],
+                {"action": "connect", "ssid": "Maison", "password": "hidden-wifi-secret"},
+            )
+        self.assertIn("[masqué]", error.exception.message)
+        self.assertNotIn("hidden-wifi-secret", error.exception.message)
 
     @patch("webflask.youpi.urlopen")
     def test_thumbnail_proxy_uses_video_id_and_returns_cacheable_image(self, open_url):

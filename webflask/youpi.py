@@ -2,6 +2,7 @@
 
 import json
 import hmac
+import logging
 import os
 import re
 import secrets
@@ -512,48 +513,77 @@ class Speaker:
         return None
 
 
-def _wifi_request(helper, payload):
+def _helper_diagnostic(stderr, returncode):
+    detail = (stderr or "").casefold()
+    if returncode == 0:
+        return "le helper n’a pas renvoyé de JSON valide; consulter journalctl -u youpi"
+    diagnostics = (
+        ("no new privileges", "systemd NoNewPrivileges empêche sudo d’élever ses droits"),
+        ("not allowed to execute", "la règle sudoers n’autorise pas ce helper pour le service youpi"),
+        ("password is required", "sudo refuse la commande; vérifier la règle NOPASSWD"),
+        ("effective uid is not 0", "sudo ne peut pas obtenir les droits root"),
+        ("read-only file system", "le bac à sable systemd bloque l’écriture de /etc/youpi"),
+        ("owned by uid", "les helpers doivent appartenir à root et être exécutables"),
+        ("not a regular file", "le chemin du helper ne désigne pas un fichier exécutable valide"),
+        ("permission denied", "permissions insuffisantes; vérifier sudoers et les modes des helpers"),
+        ("operation not permitted", "les permissions ou contraintes systemd bloquent l’opération"),
+        ("no such file or directory", "helper ou commande manquante; vérifier l’installation et les chemins"),
+    )
+    for marker, message in diagnostics:
+        if marker in detail:
+            return message
+    return f"échec du helper (code {returncode}); consulter journalctl -u youpi"
+
+
+def _redact_helper_message(message, payload):
+    for key in ("password", "ssid"):
+        value = payload.get(key)
+        if isinstance(value, str) and value and (key != "ssid" or len(value) >= 4):
+            message = message.replace(value, "[masqué]")
+    return message
+
+
+def _privileged_request(helper, payload, label, timeout):
     try:
         result = subprocess.run(
             ["sudo", "-n", helper],
             input=json.dumps(payload),
             capture_output=True,
             text=True,
-            timeout=70,
+            timeout=timeout,
         )
     except FileNotFoundError as exc:
-        raise ApiError("La configuration Wi-Fi nécessite l'installation Raspberry Pi prévue.", 503) from exc
+        logging.getLogger(__name__).error("%s helper command not found", label)
+        raise ApiError(
+            f"sudo ou le helper {label} est introuvable; relancer l’installation.",
+            503,
+        ) from exc
+    except PermissionError as exc:
+        logging.getLogger(__name__).error("%s helper could not be executed", label)
+        raise ApiError(f"Impossible d’exécuter le helper {label}; vérifier ses permissions.", 503) from exc
     except subprocess.TimeoutExpired as exc:
-        raise ApiError("Le délai de configuration Wi-Fi a expiré.", 504) from exc
+        logging.getLogger(__name__).error("%s helper timed out", label)
+        raise ApiError(f"Le helper {label} a dépassé le délai autorisé.", 504) from exc
     try:
         response = json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        raise ApiError("Le service de configuration Wi-Fi a renvoyé une réponse invalide.", 502) from exc
-    if result.returncode or not response.get("ok"):
-        raise ApiError(response.get("error", "Impossible de configurer le Wi-Fi."), 502)
+    except (json.JSONDecodeError, TypeError):
+        response = None
+    if not isinstance(response, dict) or result.returncode or not response.get("ok"):
+        if isinstance(response, dict) and response.get("error"):
+            message = _redact_helper_message(str(response["error"])[:240], payload)
+        else:
+            message = _helper_diagnostic(result.stderr, result.returncode)
+        logging.getLogger(__name__).error("%s helper failed: %s", label, message)
+        raise ApiError(message, 502)
     return response
+
+
+def _wifi_request(helper, payload):
+    return _privileged_request(helper, payload, "Wi-Fi", 70)
 
 
 def _audio_request(helper, payload):
-    try:
-        result = subprocess.run(
-            ["sudo", "-n", helper],
-            input=json.dumps(payload),
-            capture_output=True,
-            text=True,
-            timeout=40,
-        )
-    except FileNotFoundError as exc:
-        raise ApiError("La sélection audio nécessite l'installation Raspberry Pi prévue.", 503) from exc
-    except subprocess.TimeoutExpired as exc:
-        raise ApiError("Le délai de configuration audio a expiré.", 504) from exc
-    try:
-        response = json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        raise ApiError("Le service audio a renvoyé une réponse invalide.", 502) from exc
-    if result.returncode or not response.get("ok"):
-        raise ApiError(response.get("error", "Impossible de configurer la sortie audio."), 502)
-    return response
+    return _privileged_request(helper, payload, "audio", 40)
 
 
 def create_app(config=None, controller=None):

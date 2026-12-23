@@ -157,11 +157,14 @@ def main():
         response = {"ok": False, "error": str(error)}
     except subprocess.TimeoutExpired:
         response = {"ok": False, "error": "La configuration Wi-Fi a dépassé le délai autorisé."}
-    except subprocess.CalledProcessError as error:
-        detail = (error.stderr or error.stdout or "").strip().splitlines()
-        message = "NetworkManager n’a pas pu appliquer cette configuration Wi-Fi."
-        if detail:
-            message = f"{message} {detail[-1][:180]}"
+    except subprocess.CalledProcessError:
+        if payload.get("action") == "scan":
+            message = "NetworkManager n’a pas pu rechercher les réseaux. Vérifiez le service et l’interface wlan0."
+        else:
+            message = (
+                "NetworkManager n’a pas pu enregistrer ce Wi-Fi. Vérifiez le mot de passe, la sécurité "
+                "et la disponibilité du réseau; le profil précédent n’a pas été supprimé avant le test."
+            )
         response = {"ok": False, "error": message}
     except RuntimeError as error:
         response = {"ok": False, "error": str(error)}

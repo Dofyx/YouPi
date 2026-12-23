@@ -20,12 +20,11 @@ ExecStart=/opt/youpi/venv/bin/python /opt/youpi/app/youpi.py
 Restart=on-failure
 RestartSec=3
 AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/lib/youpi
+# The app may elevate only to the root-owned, input-validated helpers in sudoers.
+ReadWritePaths=/var/lib/youpi /etc/youpi
 
 [Install]
 WantedBy=multi-user.target

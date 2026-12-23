@@ -89,7 +89,7 @@ else
 fi
 
 nmcli radio wifi on
-printf '%s\n' 'youpi ALL=(root) NOPASSWD: /usr/local/lib/youpi/wifi-helper, /usr/local/lib/youpi/audio-helper' > /etc/sudoers.d/youpi-wifi
+printf '%s\n' 'youpi ALL=(root) NOPASSWD: /usr/local/lib/youpi/wifi-helper "", /usr/local/lib/youpi/audio-helper ""' > /etc/sudoers.d/youpi-wifi
 chmod 440 /etc/sudoers.d/youpi-wifi
 visudo -cf /etc/sudoers.d/youpi-wifi
 
