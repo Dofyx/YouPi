@@ -8,22 +8,23 @@ fi
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+. "$SCRIPT_DIR/platform.sh"
 
 if ! command -v apt-get >/dev/null 2>&1 || ! command -v systemctl >/dev/null 2>&1; then
-    echo "Installation prise en charge uniquement sur Raspberry Pi OS Bookworm (systemd)." >&2
+    echo "Installation prise en charge sur Raspberry Pi OS Bookworm ou Trixie (systemd)." >&2
     exit 1
 fi
 . /etc/os-release
-if [ "${VERSION_CODENAME:-}" != "bookworm" ]; then
-    echo "Cette installation cible Raspberry Pi OS Bookworm; version détectée : ${VERSION_CODENAME:-inconnue}." >&2
+if ! youpi_supported_os "${VERSION_CODENAME:-}"; then
+    echo "Cette installation cible Raspberry Pi OS Bookworm ou Trixie; version détectée : ${VERSION_CODENAME:-inconnue}." >&2
     exit 1
 fi
 
 echo "Installation des paquets système..."
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y \
-    avahi-daemon network-manager python3 python3-flask python3-venv \
-    sudo vlc-bin vlc-plugin-base
+    avahi-daemon dnsmasq-base network-manager python3 python3-flask \
+    python3-venv sudo vlc-bin vlc-plugin-base
 
 if ! id youpi >/dev/null 2>&1; then
     useradd --system --user-group --home-dir /var/lib/youpi --create-home --shell /usr/sbin/nologin youpi

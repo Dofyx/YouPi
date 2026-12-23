@@ -4,16 +4,16 @@ YouPi transforme un Raspberry Pi 3 en enceinte partagee. Toute personne connecte
 
 ## Materiel et systeme pris en charge
 
-- Raspberry Pi 3 avec Wi-Fi integre et Raspberry Pi OS Bookworm (32 ou 64 bits), avec systemd et NetworkManager.
+- Raspberry Pi 3 avec Wi-Fi integre et Raspberry Pi OS Trixie (recommande) ou Bookworm (32 ou 64 bits), avec systemd et NetworkManager. La version cible est Trixie; Bookworm reste prise en charge.
 - Sortie audio jack 3,5 mm du Pi; le son est lu par VLC sur le Raspberry Pi, pas dans le navigateur.
 - Une connexion Internet sur le Pi est necessaire pour rechercher et lire YouTube. L'interface et les commandes restent accessibles sur le reseau local.
 - Le script d'installation telecharge les paquets et dependances Python; il faut donc une connexion Internet pendant l'installation.
 
-La configuration Wi-Fi automatique est limitee a Raspberry Pi OS Bookworm avec NetworkManager. Les autres distributions, les anciens systemes Raspberry Pi OS utilisant `dhcpcd` et les autres cartes ne sont pas configures automatiquement.
+L'installation detecte le nom de version du systeme et accepte Raspberry Pi OS Trixie ou Bookworm. Elle utilise Python et Flask fournis par la distribution, et installe yt-dlp dans un environnement virtuel compatible avec les environnements Python geres par Debian. NetworkManager configure le point d'acces partage; `dnsmasq-base` est installe explicitement pour fournir DHCP/DNS. Les autres distributions, les anciens systemes Raspberry Pi OS utilisant `dhcpcd` et les autres cartes ne sont pas configures automatiquement.
 
 ## Installer sur le Raspberry Pi
 
-1. Installez Raspberry Pi OS Bookworm et connectez-vous au Pi (SSH ou terminal). Une connexion Ethernet facilite le premier acces.
+1. Installez Raspberry Pi OS Trixie (recommande) ou Bookworm et connectez-vous au Pi (SSH ou terminal). Une image Raspberry Pi OS 32 bits ou 64 bits convient au Pi 3. Une connexion Ethernet facilite le premier acces.
 2. Clonez ce depot sur le Pi, entrez dans le depot et lancez :
 
    ```sh
