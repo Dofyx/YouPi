@@ -45,7 +45,15 @@ if [ ! -x /opt/youpi/venv/bin/python ]; then
 fi
 /opt/youpi/venv/bin/pip install --disable-pip-version-check --no-cache-dir -r "$ROOT_DIR/requirements.txt"
 
-VLC_PASSWORD=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
+VLC_PASSWORD=
+if [ -f /etc/youpi/player.env ]; then
+    VLC_PASSWORD=$(sed -n 's/^YOUPI_VLC_PASSWORD=//p' /etc/youpi/player.env | head -n 1)
+fi
+case "$VLC_PASSWORD" in
+    ''|*[!A-Za-z0-9_-]*)
+        VLC_PASSWORD=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
+        ;;
+esac
 umask 077
 printf 'YOUPI_VLC_PASSWORD=%s\n' "$VLC_PASSWORD" > /etc/youpi/player.env
 chmod 600 /etc/youpi/player.env

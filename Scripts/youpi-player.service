@@ -8,6 +8,7 @@ User=youpi
 Group=youpi
 SupplementaryGroups=audio
 Environment=HOME=/var/lib/youpi
+Environment=XDG_CONFIG_HOME=/var/lib/youpi/.config
 EnvironmentFile=/etc/youpi/audio.env
 StateDirectory=youpi
 CacheDirectory=youpi

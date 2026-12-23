@@ -212,13 +212,14 @@ class VlcController:
         self.password = os.environ.get("YOUPI_VLC_PASSWORD", "")
         self.ytdlp_binary = ytdlp_binary or YTDLP_BINARY
         self.timeout = 3
+        self.command_lock = threading.RLock()
 
     @classmethod
-    def _read_until(cls, sock, marker, timeout):
+    def _read_until_any(cls, sock, markers, timeout):
         sock.settimeout(timeout)
         raw = bytearray()
         received = bytearray()
-        while marker not in received:
+        while not any(marker in received for marker in markers):
             chunk = sock.recv(4096)
             if not chunk:
                 break
@@ -250,27 +251,46 @@ class VlcController:
                 break
         return bytes(received)
 
+    @classmethod
+    def _read_until(cls, sock, marker, timeout):
+        return cls._read_until_any(sock, (marker,), timeout)
+
     def command(self, command):
-        try:
-            return self._command(command)
-        except OSError as exc:
-            raise RuntimeError("Le lecteur VLC est indisponible.") from exc
+        with self.command_lock:
+            try:
+                return self._command(command)
+            except OSError as exc:
+                raise RuntimeError("Le lecteur VLC est indisponible.") from exc
 
     def _command(self, command):
+        if not self.password:
+            raise RuntimeError("Le mot de passe Telnet de VLC est absent de la configuration du service.")
         with socket.create_connection((self.host, self.port), timeout=self.timeout) as sock:
             try:
-                prompt = self._read_until(sock, b"Password:", self.timeout)
+                prompt = self._read_until_any(sock, (b"Password:", b"> "), self.timeout)
             except socket.timeout as exc:
                 raise RuntimeError("VLC n'a pas présenté l'invite Telnet à temps.") from exc
             if b"Password:" not in prompt:
-                raise RuntimeError("Le lecteur VLC n'a pas demandé son mot de passe.")
+                raise RuntimeError("VLC n'a pas demandé son mot de passe Telnet.")
             sock.sendall(self.password.encode("utf-8") + b"\n")
             try:
-                authenticated = self._read_until(sock, b"> ", self.timeout)
+                authenticated = self._read_until_any(
+                    sock,
+                    (b"Wrong password", b"Password:", b"> "),
+                    self.timeout,
+                )
             except socket.timeout as exc:
-                raise RuntimeError("VLC n'a pas confirmé l'authentification Telnet.") from exc
+                raise RuntimeError(
+                    "VLC n'a pas confirmé l'authentification Telnet; vérifiez la synchronisation "
+                    "de sa configuration avec le service YouPi."
+                ) from exc
+            if b"Wrong password" in authenticated or b"Password:" in authenticated:
+                raise RuntimeError(
+                    "VLC a rejeté le mot de passe Telnet; relancez l'installation pour synchroniser "
+                    "la configuration des services."
+                )
             if b"> " not in authenticated:
-                raise RuntimeError("VLC n'a pas confirmé l'authentification Telnet.")
+                raise RuntimeError("VLC a présenté une réponse d'authentification inattendue.")
             sock.sendall(command.encode("utf-8") + b"\n")
             try:
                 response = self._read_until(sock, b"> ", self.timeout)
@@ -292,6 +312,10 @@ class VlcController:
             time.sleep(min(self.PLAYLIST_POLL_INTERVAL, remaining))
 
     def play(self, url):
+        with self.command_lock:
+            self._play(url)
+
+    def _play(self, url):
         try:
             result = subprocess.run(
                 [
@@ -341,17 +365,21 @@ class VlcController:
         self.command("play")
 
     def pause(self):
-        self.command("pause")
+        with self.command_lock:
+            self.command("pause")
 
     def stop(self):
-        self.command("stop")
+        with self.command_lock:
+            self.command("stop")
 
     def set_volume(self, volume):
-        self.command(f"volume {round(volume * 2.56)}")
+        with self.command_lock:
+            self.command(f"volume {round(volume * 2.56)}")
 
     def is_playing(self):
-        status = self.command("status").lower()
-        return "state playing" in status or "( state playing )" in status
+        with self.command_lock:
+            status = self.command("status").lower()
+            return "state playing" in status or "( state playing )" in status
 
 
 class Speaker:
@@ -508,8 +536,10 @@ class Speaker:
 
     def clear_queue(self):
         with self.lock:
-            self.controller.stop()
             with closing(_connect(self.database_path)) as db:
+                if db.execute("SELECT 1 FROM queue LIMIT 1").fetchone() is None:
+                    return
+                self.controller.stop()
                 db.execute("DELETE FROM queue")
                 db.execute(
                     "UPDATE player SET current_id = NULL, status = 'stopped', started_at = 0 "

@@ -64,7 +64,7 @@ sudo journalctl -u youpi -u youpi-player --since "10 minutes ago" --no-pager
 sudo systemctl status youpi-player --no-pager
 ```
 
-Le service de lecture garde son secret Telnet dans le fichier de configuration VLC, pas dans sa ligne de commande. Les installations anterieures avaient le secret dans les arguments du processus : mettre a jour puis relancer l'installateur le remplace et redemarre VLC.
+Le secret Telnet reste hors de la ligne de commande VLC. L'installateur le conserve entre les mises a jour et resynchronise le fichier `vlcrc` avec le secret partage par le service YouPi; VLC utilise explicitement le repertoire de configuration sous `/var/lib/youpi`. En cas de rejet d'authentification, relancez `sudo ./Scripts/install.sh` pour synchroniser puis redemarrer les deux services.
 
 Pour lancer l'application hors du service systemd depuis un environnement de developpement :
 

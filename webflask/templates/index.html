@@ -70,7 +70,12 @@
             </div>
             <div class="queue-heading-actions">
               <span id="queue-caption" class="muted"></span>
-              <button id="clear-queue" class="small-button clear-queue-button" type="button" aria-label="Vider toute la file" title="Vider toute la file" disabled>Vider</button>
+              <button id="clear-queue" class="clear-queue-button" type="button" disabled>
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M4 7h16M10 11v6m4-6v6M6 7l1 14h10l1-14M9 7V4h6v3" />
+                </svg>
+                <span>Vider la file</span>
+              </button>
             </div>
           </div>
           <ol id="queue-list" class="queue-list"></ol>

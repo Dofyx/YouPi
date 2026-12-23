@@ -128,4 +128,9 @@ test("queue reset asks before stopping playback and clearing every title", async
   );
   assert.deepEqual(state.queue, []);
   assert.equal(clearButton.disabled, true);
+  const requestCount = requests.length;
+  const confirmationCount = confirmations.length;
+  await clearButton.listeners.click();
+  assert.equal(requests.length, requestCount);
+  assert.equal(confirmations.length, confirmationCount);
 });

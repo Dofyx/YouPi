@@ -224,6 +224,7 @@ class YouPiApiTests(unittest.TestCase):
         client_socket, server_socket = socket.socketpair()
         connect.return_value = client_socket
         server_errors = []
+        password = "test-vlc-password"
 
         def read_line(sock):
             line = bytearray()
@@ -237,7 +238,7 @@ class YouPiApiTests(unittest.TestCase):
         def fake_vlc():
             try:
                 server_socket.sendall(b"Password: ")
-                self.assertEqual(read_line(server_socket), b"\n")
+                self.assertEqual(read_line(server_socket), password.encode() + b"\n")
                 time.sleep(0.35)
                 server_socket.sendall(b"Welcome, Master\r\n> ")
                 self.assertEqual(read_line(server_socket), b"playlist\n")
@@ -250,8 +251,10 @@ class YouPiApiTests(unittest.TestCase):
 
         thread = threading.Thread(target=fake_vlc)
         thread.start()
+        controller = VlcController()
+        controller.password = password
         try:
-            response = VlcController().command("playlist")
+            response = controller.command("playlist")
         finally:
             thread.join(timeout=2)
             client_socket.close()
@@ -260,6 +263,112 @@ class YouPiApiTests(unittest.TestCase):
         self.assertEqual(server_errors, [])
         self.assertIn("|*42 - YouTube stream", response)
 
+    @patch("webflask.youpi.socket.create_connection")
+    def test_vlc_telnet_rejection_and_unexpected_prompt_do_not_expose_secret(self, connect):
+        password = "private-vlc-secret"
+
+        def read_line(sock):
+            line = bytearray()
+            while not line.endswith(b"\n"):
+                chunk = sock.recv(256)
+                if not chunk:
+                    break
+                line.extend(chunk)
+            return bytes(line)
+
+        client_socket, server_socket = socket.socketpair()
+        connect.return_value = client_socket
+        server_errors = []
+
+        def reject_password():
+            try:
+                server_socket.sendall(b"Password: ")
+                server_errors.append(read_line(server_socket))
+                server_socket.sendall(b"\r\nWrong password\r\nPassword: ")
+            except Exception as error:
+                server_errors.append(error)
+            finally:
+                server_socket.close()
+
+        thread = threading.Thread(target=reject_password)
+        thread.start()
+        controller = VlcController()
+        controller.password = password
+        try:
+            with self.assertRaisesRegex(RuntimeError, "VLC a rejeté le mot de passe Telnet") as error:
+                controller.command("stop")
+        finally:
+            thread.join(timeout=2)
+            client_socket.close()
+
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(server_errors, [password.encode() + b"\n"])
+        self.assertNotIn(password, str(error.exception))
+
+        client_socket, server_socket = socket.socketpair()
+        connect.return_value = client_socket
+        server_socket.sendall(b"Username: ")
+        server_socket.close()
+        try:
+            with self.assertRaisesRegex(RuntimeError, "n'a pas demandé son mot de passe") as error:
+                controller.command("stop")
+        finally:
+            client_socket.close()
+        self.assertNotIn(password, str(error.exception))
+        self.assertNotIn("Username:", str(error.exception))
+
+    @patch("webflask.youpi.subprocess.run")
+    def test_vlc_serializes_a_play_sequence_against_a_concurrent_stop(self, run):
+        run.return_value.stdout = "https://audio.example.invalid/stream\n"
+        controller = VlcController(ytdlp_binary="yt-dlp")
+        commands = []
+        add_started = threading.Event()
+        release_add = threading.Event()
+        stop_started = threading.Event()
+        errors = []
+
+        def fake_command(command):
+            commands.append(command)
+            if command.startswith("add "):
+                add_started.set()
+                if not release_add.wait(timeout=2):
+                    raise AssertionError("timed out waiting to release VLC add")
+            if command == "playlist":
+                return "|*1 - YouTube stream\r\n"
+            return ""
+
+        controller.command = fake_command
+
+        def play():
+            try:
+                controller.play("https://www.youtube.com/watch?v=AbCdEf12345")
+            except Exception as error:
+                errors.append(error)
+
+        def stop():
+            stop_started.set()
+            try:
+                controller.stop()
+            except Exception as error:
+                errors.append(error)
+
+        play_thread = threading.Thread(target=play)
+        play_thread.start()
+        self.assertTrue(add_started.wait(timeout=1))
+        stop_thread = threading.Thread(target=stop)
+        stop_thread.start()
+        self.assertTrue(stop_started.wait(timeout=1))
+        self.assertEqual(commands.count("stop"), 1)
+
+        release_add.set()
+        play_thread.join(timeout=2)
+        stop_thread.join(timeout=2)
+
+        self.assertFalse(play_thread.is_alive())
+        self.assertFalse(stop_thread.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(commands[-1], "stop")
+
     def test_vlc_service_does_not_expose_telnet_password_in_command_line(self):
         root = Path(__file__).parents[1]
         service = (root / "Scripts" / "youpi-player.service").read_text()
@@ -267,6 +376,7 @@ class YouPiApiTests(unittest.TestCase):
         self.assertNotIn("password", exec_start.lower())
         self.assertNotIn("EnvironmentFile=/etc/youpi/player.env", service)
         self.assertIn("HOME=/var/lib/youpi", service)
+        self.assertIn("XDG_CONFIG_HOME=/var/lib/youpi/.config", service)
         self.assertIn("EnvironmentFile=/etc/youpi/audio.env", service)
         self.assertIn("--alsa-audio-device=${YOUPI_ALSA_DEVICE}", service)
         web_service = (root / "Scripts" / "youpi.service").read_text()
@@ -276,9 +386,13 @@ class YouPiApiTests(unittest.TestCase):
         self.assertNotIn("NoNewPrivileges=true", web_service)
         self.assertNotIn("CapabilityBoundingSet=", web_service)
         self.assertIn("ReadWritePaths=/var/lib/youpi /etc/youpi", web_service)
+        self.assertIn("EnvironmentFile=/etc/youpi/player.env", web_service)
         installer = (root / "Scripts" / "install.sh").read_text()
         self.assertIn("YOUPI_ADMIN_PASSWORD_HASH", installer)
         self.assertIn("chmod 600 /etc/youpi/admin.env", installer)
+        self.assertIn("if [ -f /etc/youpi/player.env ]; then", installer)
+        self.assertIn("sed -n 's/^YOUPI_VLC_PASSWORD=//p'", installer)
+        self.assertIn("*[!A-Za-z0-9_-]*", installer)
         self.assertIn("install -d -o root -g root -m 755 /etc/youpi", installer)
         self.assertIn(
             'install -o root -g root -m 755 "$SCRIPT_DIR/wifi-helper.py"',
@@ -296,6 +410,28 @@ class YouPiApiTests(unittest.TestCase):
         installer = (root / "Scripts" / "install.sh").read_text()
         self.assertIn("telnet-password=%s", installer)
         self.assertIn("/var/lib/youpi/.config/vlc/vlcrc", installer)
+
+    def test_vlc_authentication_errors_are_returned_for_play_stop_and_clear(self):
+        track_id = self.add_track("Premier", "AbCdEf12345")
+        auth_error = "VLC a rejeté le mot de passe Telnet."
+        self.controller.play = Mock(side_effect=RuntimeError(auth_error))
+
+        play = self.client.post("/api/player/play")
+        self.assertEqual(play.status_code, 502)
+        self.assertEqual(play.json["error"], auth_error)
+
+        self.controller.stop = Mock(side_effect=RuntimeError(auth_error))
+        stop = self.client.post("/api/player/stop")
+        clear = self.client.post("/api/queue/clear")
+
+        self.assertEqual(stop.status_code, 502)
+        self.assertEqual(stop.json["error"], auth_error)
+        self.assertEqual(clear.status_code, 502)
+        self.assertEqual(clear.json["error"], auth_error)
+        self.assertEqual(
+            [track["id"] for track in self.client.get("/api/state").json["queue"]],
+            [track_id],
+        )
 
     def test_search_add_reorder_and_remove_shared_queue(self):
         search = self.client.post("/api/search", json={"query": "jazz"})
@@ -335,6 +471,13 @@ class YouPiApiTests(unittest.TestCase):
         self.assertIsNone(state["current_id"])
         self.assertEqual(state["status"], "stopped")
         self.assertEqual(self.controller.commands[-1], ("stop",))
+
+    def test_clear_empty_queue_does_not_stop_the_controller(self):
+        response = self.client.post("/api/queue/clear")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json, {"ok": True})
+        self.assertEqual(self.controller.commands, [])
 
     def test_clear_queue_only_accepts_post_and_keeps_state_if_stop_fails(self):
         track_id = self.add_track("En cours", "AbCdEf12345")
@@ -390,6 +533,7 @@ class YouPiApiTests(unittest.TestCase):
         self.assertIn(b"/static/svg/youpi-mode-sombre.svg", page.data)
         self.assertIn(b"/static/svg/youpi-favicon-cercle.svg", page.data)
         self.assertIn(b'id="clear-queue"', page.data)
+        self.assertIn(b"Vider la file", page.data)
         favicon = self.client.get("/static/svg/youpi-favicon-cercle.svg")
         wordmark = self.client.get("/static/svg/youpi-mode-sombre.svg")
         try:
