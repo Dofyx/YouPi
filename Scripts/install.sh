@@ -9,6 +9,7 @@ fi
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 . "$SCRIPT_DIR/platform.sh"
+. "$SCRIPT_DIR/wifi-ap.sh"
 
 if ! command -v apt-get >/dev/null 2>&1 || ! command -v systemctl >/dev/null 2>&1; then
     echo "Installation prise en charge sur Raspberry Pi OS Bookworm ou Trixie (systemd)." >&2
@@ -67,12 +68,7 @@ if ! nmcli -t -f NAME connection show | grep -Fxq 'YouPi-Setup'; then
         ipv4.method shared ipv4.addresses 10.42.0.1/24 ipv6.method disabled \
         connection.autoconnect yes connection.autoconnect-priority -100
 else
-    nmcli connection modify YouPi-Setup connection.autoconnect yes \
-        connection.autoconnect-priority -100 ipv4.method shared \
-        ipv4.addresses 10.42.0.1/24 ipv6.method disabled \
-        802-11-wireless.mode ap 802-11-wireless.band bg \
-        802-11-wireless.ssid YouPi-Setup \
-        wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$AP_PASSWORD"
+    youpi_update_setup_ap_profile
 fi
 
 nmcli radio wifi on

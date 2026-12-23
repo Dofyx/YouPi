@@ -4,6 +4,7 @@ from pathlib import Path
 
 
 PLATFORM_HELPER = Path(__file__).parents[1] / "Scripts" / "platform.sh"
+WIFI_AP_HELPER = Path(__file__).parents[1] / "Scripts" / "wifi-ap.sh"
 
 
 class SupportedOsTests(unittest.TestCase):
@@ -22,6 +23,27 @@ class SupportedOsTests(unittest.TestCase):
             check=False,
         )
         self.assertNotEqual(result.returncode, 0)
+
+    def test_existing_setup_ap_update_preserves_saved_wifi_secret(self):
+        script = """
+. "$1"
+nmcli() {
+    printf '%s\\n' "$@"
+}
+youpi_update_setup_ap_profile
+"""
+        result = subprocess.run(
+            ["sh", "-c", script, "sh", str(WIFI_AP_HELPER)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        arguments = result.stdout.splitlines()
+        self.assertIn("connection", arguments)
+        self.assertIn("modify", arguments)
+        self.assertIn("YouPi-Setup", arguments)
+        self.assertIn("ipv4.method", arguments)
+        self.assertNotIn("wifi-sec.psk", arguments)
 
 
 if __name__ == "__main__":
