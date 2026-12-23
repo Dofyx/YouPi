@@ -1,7 +1,9 @@
 import json
 import re
+import socket
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 import sqlite3
@@ -146,10 +148,63 @@ class YouPiApiTests(unittest.TestCase):
         self.assertEqual(commands[-2:], ["playlist", "play"])
 
     @patch("webflask.youpi.subprocess.run")
+    def test_vlc_waits_for_a_delayed_playlist_entry(self, run):
+        stream_url = "https://audio.example.invalid/stream?token=long-signed-url"
+        run.return_value.stdout = stream_url + "\n"
+        controller = VlcController(ytdlp_binary="yt-dlp")
+        controller.PLAYLIST_CONFIRM_TIMEOUT = 0.5
+        controller.PLAYLIST_POLL_INTERVAL = 0.001
+        commands = []
+        playlist_responses = iter(
+            [
+                "+----[ Playlist - playlist ]\r\n+----[ End of playlist ]\r\n",
+                "+----[ Playlist - playlist ]\r\n+----[ End of playlist ]\r\n",
+                "+----[ Playlist - playlist ]\r\n|*42 - YouTube stream\r\n+----[ End of playlist ]\r\n",
+            ]
+        )
+
+        def fake_command(command):
+            commands.append(command)
+            if command == "playlist":
+                return next(playlist_responses)
+            return ""
+
+        controller.command = fake_command
+        controller.play("https://www.youtube.com/watch?v=AbCdEf12345")
+
+        self.assertEqual(commands.count("playlist"), 3)
+        self.assertEqual(commands[-1], "play")
+
+    @patch("webflask.youpi.subprocess.run")
+    def test_vlc_rejects_telnet_add_without_exposing_signed_url(self, run):
+        stream_url = "https://audio.example.invalid/stream?token=must-not-leak"
+        run.return_value.stdout = stream_url + "\n"
+        controller = VlcController(ytdlp_binary="yt-dlp")
+        commands = []
+
+        def fake_command(command):
+            commands.append(command)
+            if command.startswith("add "):
+                return f"Error in `add {stream_url}' invalid URI\r\n>"
+            return ""
+
+        controller.command = fake_command
+        with self.assertLogs("webflask.youpi", level="WARNING") as logs:
+            with self.assertRaisesRegex(RuntimeError, "explicitement refusé") as error:
+                controller.play("https://www.youtube.com/watch?v=AbCdEf12345")
+
+        self.assertNotIn(stream_url, str(error.exception))
+        self.assertNotIn("must-not-leak", "\n".join(logs.output))
+        self.assertNotIn("playlist", commands)
+        self.assertNotIn("play", commands)
+
+    @patch("webflask.youpi.subprocess.run")
     def test_vlc_does_not_start_playback_when_playlist_add_was_rejected(self, run):
         stream_url = "https://audio.example.invalid/stream?token=long-signed-url"
         run.return_value.stdout = stream_url + "\n"
         controller = VlcController(ytdlp_binary="yt-dlp")
+        controller.PLAYLIST_CONFIRM_TIMEOUT = 0.005
+        controller.PLAYLIST_POLL_INTERVAL = 0.001
         commands = []
 
         def fake_command(command):
@@ -159,10 +214,51 @@ class YouPiApiTests(unittest.TestCase):
             return ""
 
         controller.command = fake_command
-        with self.assertRaisesRegex(RuntimeError, "VLC n'a pas ajouté le flux") as error:
+        with self.assertRaisesRegex(RuntimeError, "VLC n'a pas confirmé le flux") as error:
             controller.play("https://www.youtube.com/watch?v=AbCdEf12345")
         self.assertNotIn("play", commands)
         self.assertNotIn(stream_url, str(error.exception))
+
+    @patch("webflask.youpi.socket.create_connection")
+    def test_vlc_telnet_waits_for_delayed_authentication_and_command_reply(self, connect):
+        client_socket, server_socket = socket.socketpair()
+        connect.return_value = client_socket
+        server_errors = []
+
+        def read_line(sock):
+            line = bytearray()
+            while not line.endswith(b"\n"):
+                chunk = sock.recv(256)
+                if not chunk:
+                    break
+                line.extend(chunk)
+            return bytes(line)
+
+        def fake_vlc():
+            try:
+                server_socket.sendall(b"Password: ")
+                self.assertEqual(read_line(server_socket), b"\n")
+                time.sleep(0.35)
+                server_socket.sendall(b"Welcome, Master\r\n> ")
+                self.assertEqual(read_line(server_socket), b"playlist\n")
+                time.sleep(0.35)
+                server_socket.sendall(b"|*42 - YouTube stream\r\n> ")
+            except Exception as error:
+                server_errors.append(error)
+            finally:
+                server_socket.close()
+
+        thread = threading.Thread(target=fake_vlc)
+        thread.start()
+        try:
+            response = VlcController().command("playlist")
+        finally:
+            thread.join(timeout=2)
+            client_socket.close()
+
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(server_errors, [])
+        self.assertIn("|*42 - YouTube stream", response)
 
     def test_vlc_service_does_not_expose_telnet_password_in_command_line(self):
         root = Path(__file__).parents[1]
@@ -172,6 +268,7 @@ class YouPiApiTests(unittest.TestCase):
         self.assertNotIn("EnvironmentFile=/etc/youpi/player.env", service)
         self.assertIn("HOME=/var/lib/youpi", service)
         self.assertIn("EnvironmentFile=/etc/youpi/audio.env", service)
+        self.assertIn("--alsa-audio-device=${YOUPI_ALSA_DEVICE}", service)
         web_service = (root / "Scripts" / "youpi.service").read_text()
         self.assertIn("Wants=youpi-player.service", web_service)
         self.assertNotIn("Requires=youpi-player.service", web_service)
@@ -222,6 +319,38 @@ class YouPiApiTests(unittest.TestCase):
             [track["id"] for track in self.client.get("/api/state").json["queue"]],
             [second, first],
         )
+
+    @patch("webflask.youpi.subprocess.run")
+    def test_play_api_waits_for_a_delayed_playlist_entry(self, run):
+        track_id = self.add_track("Delayed VLC entry", "AbCdEf12345")
+        run.return_value.stdout = "https://audio.example.invalid/stream?token=hidden\n"
+        controller = VlcController(ytdlp_binary="yt-dlp")
+        controller.PLAYLIST_CONFIRM_TIMEOUT = 0.5
+        controller.PLAYLIST_POLL_INTERVAL = 0.001
+        controller.set_volume = lambda volume: None
+        commands = []
+        playlist_responses = iter(
+            [
+                "+----[ Playlist - playlist ]\r\n+----[ End of playlist ]\r\n",
+                "|*42 - Delayed VLC entry\r\n",
+            ]
+        )
+
+        def fake_command(command):
+            commands.append(command)
+            if command == "playlist":
+                return next(playlist_responses)
+            return ""
+
+        controller.command = fake_command
+        self.app.extensions["youpi_speaker"].controller = controller
+
+        response = self.client.post("/api/player/play")
+
+        self.assertEqual(response.status_code, 200, response.json)
+        self.assertEqual(self.app.extensions["youpi_speaker"].state()["current_id"], track_id)
+        self.assertEqual(commands.count("playlist"), 2)
+        self.assertEqual(commands[-1], "play")
 
     def test_queue_survives_application_restart_and_interface_is_served(self):
         track_id = self.add_track("Persistant", "AbCdEf12345")

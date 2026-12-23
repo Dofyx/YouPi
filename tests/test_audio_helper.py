@@ -41,7 +41,9 @@ class AudioHelperTests(unittest.TestCase):
             run.assert_not_called()
 
     def test_successful_output_change_restarts_player_and_returns_json_data(self):
-        outputs = [{"id": "plughw:0,0", "kind": "Jack", "label": "Jack — Pi"}]
+        outputs = [
+            {"id": "plughw:Headphones,0", "kind": "Jack", "label": "Jack — Pi"}
+        ]
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / "audio.env"
             config.write_text("YOUPI_ALSA_DEVICE=default\n")
@@ -52,10 +54,13 @@ class AudioHelperTests(unittest.TestCase):
                 "run",
                 return_value=subprocess.CompletedProcess(["systemctl"], 0),
             ) as run:
-                result = audio_helper.set_output("plughw:0,0")
-            self.assertEqual(result["selected"], "plughw:0,0")
+                result = audio_helper.set_output("plughw:Headphones,0")
+            self.assertEqual(result["selected"], "plughw:Headphones,0")
             self.assertTrue(result["selected_available"])
-            self.assertEqual(config.read_text(), "YOUPI_ALSA_DEVICE=plughw:0,0\n")
+            self.assertEqual(
+                config.read_text(),
+                "YOUPI_ALSA_DEVICE=plughw:Headphones,0\n",
+            )
             run.assert_called_once_with(
                 ["systemctl", "restart", "youpi-player.service"],
                 check=True,

@@ -203,6 +203,8 @@ class VlcController:
     WONT = 252
     SB = 250
     SE = 240
+    PLAYLIST_CONFIRM_TIMEOUT = 2.0
+    PLAYLIST_POLL_INTERVAL = 0.1
 
     def __init__(self, ytdlp_binary=None):
         self.host = os.environ.get("YOUPI_VLC_HOST", "127.0.0.1")
@@ -256,19 +258,38 @@ class VlcController:
 
     def _command(self, command):
         with socket.create_connection((self.host, self.port), timeout=self.timeout) as sock:
-            prompt = self._read_until(sock, b"Password:", self.timeout)
+            try:
+                prompt = self._read_until(sock, b"Password:", self.timeout)
+            except socket.timeout as exc:
+                raise RuntimeError("VLC n'a pas présenté l'invite Telnet à temps.") from exc
             if b"Password:" not in prompt:
                 raise RuntimeError("Le lecteur VLC n'a pas demandé son mot de passe.")
             sock.sendall(self.password.encode("utf-8") + b"\n")
             try:
-                self._read_until(sock, b">", 0.3)
-            except socket.timeout:
-                pass
+                authenticated = self._read_until(sock, b"> ", self.timeout)
+            except socket.timeout as exc:
+                raise RuntimeError("VLC n'a pas confirmé l'authentification Telnet.") from exc
+            if b"> " not in authenticated:
+                raise RuntimeError("VLC n'a pas confirmé l'authentification Telnet.")
             sock.sendall(command.encode("utf-8") + b"\n")
             try:
-                return self._read_until(sock, b">", 0.3).decode("utf-8", errors="replace")
-            except socket.timeout:
-                return ""
+                response = self._read_until(sock, b"> ", self.timeout)
+            except socket.timeout as exc:
+                raise RuntimeError("VLC n'a pas répondu à la commande Telnet.") from exc
+            if b"> " not in response:
+                raise RuntimeError("VLC a fermé Telnet sans confirmer la commande.")
+            return response.decode("utf-8", errors="replace")
+
+    def _wait_for_playlist_entry(self):
+        deadline = time.monotonic() + self.PLAYLIST_CONFIRM_TIMEOUT
+        while True:
+            playlist = self.command("playlist")
+            if re.search(r"^\|\s*\*?\d+\s+-\s+", playlist, re.MULTILINE):
+                return playlist
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            time.sleep(min(self.PLAYLIST_POLL_INTERVAL, remaining))
 
     def play(self, url):
         try:
@@ -305,11 +326,17 @@ class VlcController:
         self.command("stop")
         self.command("clear")
         # VLC's Lua Telnet `add` handler treats quotes as part of the URI.
-        self.command(f"add {stream_url}")
-        playlist = self.command("playlist")
-        if not re.search(r"^\|\s*\*?\d+\s+-\s+", playlist, re.MULTILINE):
+        add_response = self.command(f"add {stream_url}")
+        if re.search(r"(?m)^Error in `add(?:\s|`)", add_response):
+            logging.getLogger(__name__).warning("VLC Telnet explicitly rejected a stream add command")
+            raise RuntimeError("VLC a explicitement refusé l'ajout du flux via Telnet.")
+        if self._wait_for_playlist_entry() is None:
+            logging.getLogger(__name__).warning(
+                "VLC did not confirm a playlist entry after a successful Telnet add response"
+            )
             raise RuntimeError(
-                "VLC n'a pas ajouté le flux à sa file. Vérifiez le journal VLC après la commande add."
+                "VLC n'a pas confirmé le flux dans sa playlist à temps. "
+                "Consultez les erreurs d'ouverture du flux dans le journal VLC."
             )
         self.command("play")
 
