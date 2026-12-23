@@ -29,7 +29,7 @@ function renderAudioOutputs(data) {
       outputGroups.set(output.kind, group);
       select.add(group);
     }
-    outputGroups.get(output.kind).add(new Option(output.label, output.id));
+    outputGroups.get(output.kind).append(new Option(output.label, output.id));
   }
   if (data.selected !== "default" && !data.outputs.some((output) => output.id === data.selected)) {
     select.add(new Option(`Sortie enregistrée absente (${data.selected})`, data.selected));
