@@ -160,6 +160,27 @@ h2 { font-size: 19px; }
   .volume-control { gap: 6px; margin-top: 10px; }
   .columns { grid-template-columns: 1fr; gap: 13px; margin-top: 13px; }
   .search-panel, .queue-panel { min-height: 0; padding: 17px; }
+  .columns, .search-panel, .queue-panel, .search-form, .results, .queue-list, .result, .queue-item {
+    width: 100%;
+    min-width: 0;
+  }
+  .search-form input { width: auto; min-width: 0; flex: 1 1 0; }
+  .item-title { display: -webkit-box; overflow-wrap: anywhere; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .item-meta, .empty-state { overflow-wrap: anywhere; }
+  .result .small-button { width: 44px; height: 44px; }
+  .queue-item {
+    display: grid;
+    grid-template-areas:
+      "cover number copy"
+      "actions actions actions";
+    grid-template-columns: 54px 18px minmax(0, 1fr);
+    gap: 8px;
+  }
+  .queue-item > img { grid-area: cover; }
+  .queue-number { grid-area: number; }
+  .queue-item .item-copy { grid-area: copy; }
+  .queue-actions { grid-area: actions; justify-content: flex-end; gap: 8px; }
+  .queue-actions .small-button { width: 44px; height: 44px; }
   .settings-main { width: min(100% - 28px, 560px); margin-top: 18px; }
   .settings-panel { padding: 17px; }
 }
