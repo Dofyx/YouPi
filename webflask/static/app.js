@@ -57,13 +57,31 @@ function formatElapsed(seconds) {
     : `${minutes}:${String(remaining).padStart(2, "0")}`;
 }
 
-function renderPlaybackTime() {
-  const elapsed = playbackStatus === "playing"
-    ? playbackElapsedBase + Math.floor((performance.now() - playbackElapsedAt) / 1000)
-    : playbackElapsedBase;
-  const cappedElapsed = playbackDuration > 0 ? Math.min(elapsed, playbackDuration) : elapsed;
+function renderPlaybackTime(updateAccessibleValue = false) {
+  const elapsed = playbackStatus === "stopped"
+    ? 0
+    : playbackStatus === "playing"
+      ? playbackElapsedBase + Math.floor((performance.now() - playbackElapsedAt) / 1000)
+      : playbackElapsedBase;
+  const durationKnown = Number.isFinite(playbackDuration) && playbackDuration > 0;
+  const cappedElapsed = durationKnown ? Math.min(elapsed, playbackDuration) : elapsed;
   $("#playback-time-elapsed").textContent = formatElapsed(cappedElapsed);
   $("#playback-time-duration").textContent = formatDuration(playbackDuration);
+  const progress = $("#playback-progress");
+  const fill = $("#playback-progress-fill");
+  progress.hidden = !durationKnown;
+  if (!durationKnown) {
+    fill.style.width = "0%";
+    progress.removeAttribute("aria-valuenow");
+    return;
+  }
+  const percent = playbackStatus === "stopped"
+    ? 0
+    : Math.min(100, Math.max(0, cappedElapsed / playbackDuration * 100));
+  fill.style.width = `${percent}%`;
+  if (updateAccessibleValue) {
+    progress.setAttribute("aria-valuenow", String(Math.round(percent)));
+  }
 }
 
 function schedulePlaybackTime() {
@@ -183,8 +201,9 @@ function renderState(state) {
   playbackStatus = state.status;
   playbackElapsedBase = current ? Math.max(0, Number(state.elapsed_seconds) || 0) : 0;
   playbackElapsedAt = performance.now();
-  playbackDuration = current?.duration || 0;
-  renderPlaybackTime();
+  const duration = Number(current?.duration);
+  playbackDuration = Number.isFinite(duration) && duration > 0 ? duration : 0;
+  renderPlaybackTime(true);
   $("#current-cover").src = current?.thumbnail || fallbackCover;
   $("#current-cover").onerror = () => { $("#current-cover").src = fallbackCover; };
   $("#player-heading").textContent = current?.title || "Bienvenue sur YouPi";

@@ -23,6 +23,11 @@
       <section class="now-playing panel" aria-labelledby="player-heading">
         <div class="cover-wrap">
           <img id="current-cover" class="cover" alt="" src="/static/youpi.png">
+          <div id="playback-progress" class="playback-progress" role="progressbar"
+               aria-label="Progression de la lecture" aria-valuemin="0"
+               aria-valuemax="100" aria-valuenow="0" hidden>
+            <span id="playback-progress-fill" class="playback-progress-fill"></span>
+          </div>
           <span id="player-state" class="play-state">À L'ARRÊT</span>
         </div>
         <div class="track-info">

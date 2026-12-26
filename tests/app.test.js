@@ -11,6 +11,7 @@ class Element {
     this.listeners = {};
     this.dataset = {};
     this.attributes = {};
+    this.style = {};
     this.classList = {
       add() {},
       remove() {},
@@ -39,6 +40,10 @@ class Element {
   setAttribute(name, value) {
     this.attributes[name] = value;
   }
+
+  removeAttribute(name) {
+    delete this.attributes[name];
+  }
 }
 
 test("queue reset asks before stopping playback and clearing every title", async () => {
@@ -52,6 +57,8 @@ test("queue reset asks before stopping playback and clearing every title", async
     "#player-subtitle",
     "#playback-time-elapsed",
     "#playback-time-duration",
+    "#playback-progress",
+    "#playback-progress-fill",
     "#player-state",
     "#volume",
     "#volume-value",
@@ -159,6 +166,7 @@ test("unchanged polling skips queue DOM work and pauses while the page is hidden
     "#search-form", "#query", "#search-message", "#search-results",
     "#current-cover", "#player-heading", "#player-subtitle", "#player-state",
     "#playback-time-elapsed", "#playback-time-duration",
+    "#playback-progress", "#playback-progress-fill",
     "#volume", "#volume-value", "#queue-count", "#queue-caption",
     "#queue-empty", "#queue-list", "#toast", "#clear-queue",
   ];
@@ -216,10 +224,17 @@ test("unchanged polling skips queue DOM work and pauses while the page is hidden
   assert.equal(queueList.replaceChildrenCalls, 1);
   assert.equal(queueList.children.length, 100);
   const elapsedDisplay = elements.get("#playback-time-elapsed");
+  const progress = elements.get("#playback-progress");
+  const progressFill = elements.get("#playback-progress-fill");
   assert.equal(elapsedDisplay.textContent, "1:05");
+  assert.equal(progress.hidden, false);
+  assert.equal(progress.attributes["aria-valuenow"], "72");
+  assert.ok(Math.abs(parseFloat(progressFill.style.width) - 65 / 90 * 100) < 0.001);
   now = 2100;
   scheduledTimers.filter((timer) => timer.delay === 1000).at(-1).callback();
   assert.equal(elapsedDisplay.textContent, "1:07");
+  assert.equal(progress.attributes["aria-valuenow"], "72");
+  assert.ok(Math.abs(parseFloat(progressFill.style.width) - 67 / 90 * 100) < 0.001);
   const createdItems = queueList.children.slice();
   const poll = scheduledTimers.find((timer) => timer.delay === 4000);
   assert.ok(poll);
@@ -233,6 +248,7 @@ test("unchanged polling skips queue DOM work and pauses while the page is hidden
   now = 4000;
   await poll.callback();
   assert.equal(elapsedDisplay.textContent, "1:12");
+  assert.equal(progress.attributes["aria-valuenow"], "80");
   now = 15000;
   scheduledTimers.filter((timer) => timer.delay === 1000).at(-1).callback();
   assert.equal(elapsedDisplay.textContent, "1:12");
@@ -246,6 +262,33 @@ test("unchanged polling skips queue DOM work and pauses while the page is hidden
   await poll.callback();
   assert.equal(elapsedDisplay.textContent, "1:01:01");
 
+  state = {
+    ...state,
+    status: "stopped",
+    elapsed_seconds: 30,
+    queue: state.queue.map((track) => track.id === state.current_id
+      ? { ...track, duration: 90 }
+      : track),
+  };
+  await poll.callback();
+  assert.equal(elapsedDisplay.textContent, "0:00");
+  assert.equal(progress.attributes["aria-valuenow"], "0");
+  assert.equal(progressFill.style.width, "0%");
+
+  state = {
+    ...state,
+    status: "paused",
+    elapsed_seconds: 30,
+    queue: state.queue.map((track) => track.id === state.current_id
+      ? { ...track, duration: null }
+      : track),
+  };
+  await poll.callback();
+  assert.equal(elements.get("#playback-time-duration").textContent, "Durée inconnue");
+  assert.equal(progress.hidden, true);
+  assert.equal("aria-valuenow" in progress.attributes, false);
+  assert.equal(progressFill.style.width, "0%");
+
   const timersBeforeHide = scheduledTimers.length;
   document.hidden = true;
   document.visibilityState = "hidden";
@@ -255,6 +298,6 @@ test("unchanged polling skips queue DOM work and pauses while the page is hidden
   document.hidden = false;
   document.visibilityState = "visible";
   await documentListeners.visibilitychange();
-  assert.equal(requests.filter(({ url }) => url === "/api/state").length, 5);
+  assert.equal(requests.filter(({ url }) => url === "/api/state").length, 7);
   assert.equal(scheduledTimers.filter((timer) => timer.delay === 4000).at(-1).delay, 4000);
 });

@@ -46,6 +46,9 @@ main { width: min(1180px, calc(100% - 48px)); margin: 34px auto 48px; }
 .now-playing { min-height: 260px; display: flex; align-items: center; gap: 32px; padding: 27px; }
 .cover-wrap { width: 320px; height: auto; aspect-ratio: 16 / 9; position: relative; flex: 0 1 320px; border-radius: 12px; overflow: hidden; background: var(--surface-raised); }
 .cover { display: block; width: 100%; height: 100%; object-fit: cover; }
+.playback-progress { position: absolute; z-index: 1; right: 0; bottom: 0; left: 0; height: 5px; overflow: hidden; background: #ffffff55; pointer-events: none; }
+.playback-progress[hidden] { display: none; }
+.playback-progress-fill { display: block; width: 0; height: 100%; background: var(--accent); transition: width .2s linear; }
 .play-state { position: absolute; bottom: 10px; left: 10px; padding: 5px 9px; border-radius: 20px; background: #111312d9; font-size: 10px; letter-spacing: .08em; }
 .track-info { min-width: 0; flex: 1; }
 .eyebrow { margin: 0 0 8px; color: var(--accent); font-size: 10px; font-weight: 700; letter-spacing: .14em; }
