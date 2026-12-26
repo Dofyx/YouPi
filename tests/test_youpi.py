@@ -19,6 +19,7 @@ from webflask.youpi import (
     _SEARCH_CACHE_LOCK,
     SEARCH_CACHE_MAX_ENTRIES,
     _search_youtube_cached,
+    _connect,
     _audio_request,
     _search_youtube,
     _wifi_request,
@@ -148,6 +149,18 @@ class YouPiApiTests(unittest.TestCase):
             with _SEARCH_CACHE_LOCK:
                 _SEARCH_CACHE.clear()
 
+    def test_queue_state_ordering_uses_position_index(self):
+        with closing(_connect(self.app.config["DATABASE_PATH"])) as db:
+            plan = " ".join(
+                row["detail"]
+                for row in db.execute(
+                    "EXPLAIN QUERY PLAN SELECT * FROM queue ORDER BY position, id"
+                )
+            )
+
+        self.assertIn("USING INDEX queue_position_id_idx", plan)
+        self.assertNotIn("TEMP B-TREE", plan)
+
     def login_admin(self):
         page = self.client.get("/admin/login")
         token = re.search(rb'name="csrf_token" value="([^"]+)"', page.data).group(1).decode()
@@ -194,8 +207,11 @@ class YouPiApiTests(unittest.TestCase):
             return ""
 
         controller.command = fake_command
+        controller.set_volume(60)
         controller.play("https://www.youtube.com/watch?v=AbCdEf12345")
 
+        self.assertEqual(len(commands), 6)
+        self.assertEqual(commands[:3], ["volume 154", "stop", "clear"])
         self.assertIn(f"add {stream_url}", commands)
         self.assertNotIn(f'add "{stream_url}"', commands)
         self.assertEqual(commands[-2:], ["playlist", "play"])

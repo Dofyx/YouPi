@@ -2,6 +2,7 @@
 
 import json
 import statistics
+import sqlite3
 import sys
 import tempfile
 import time
@@ -34,6 +35,49 @@ def measure_requests(client, path, count=350, warmup=50):
     )
 
 
+def measure_sql_query(db, statement, count=60):
+    samples = []
+    for _ in range(count):
+        started = time.perf_counter_ns()
+        db.execute(statement).fetchall()
+        samples.append((time.perf_counter_ns() - started) / 1_000_000)
+    samples.sort()
+    return statistics.median(samples), samples[int(0.95 * len(samples)) - 1]
+
+
+def benchmark_queue_order_index():
+    for row_count in (100, 1_000, 10_000):
+        db = sqlite3.connect(":memory:")
+        db.execute(
+            "CREATE TABLE queue (id INTEGER PRIMARY KEY, url TEXT NOT NULL, "
+            "title TEXT NOT NULL, thumbnail TEXT, duration INTEGER NOT NULL, position INTEGER NOT NULL)"
+        )
+        db.executemany(
+            "INSERT INTO queue (id, url, title, duration, position) VALUES (?, ?, ?, ?, ?)",
+            [
+                (index + 1, "https://youtube.invalid", f"Track {index}", 180, index)
+                for index in range(row_count)
+            ],
+        )
+        statement = "SELECT * FROM queue ORDER BY position, id"
+        plan_before = " | ".join(
+            row[3] for row in db.execute(f"EXPLAIN QUERY PLAN {statement}")
+        )
+        before = measure_sql_query(db, statement)
+        db.execute("CREATE INDEX queue_position_id_idx ON queue(position, id)")
+        plan_after = " | ".join(
+            row[3] for row in db.execute(f"EXPLAIN QUERY PLAN {statement}")
+        )
+        after = measure_sql_query(db, statement)
+        print(
+            f"SQLite queue ORDER BY ({row_count} rows): "
+            f"before median/p95={before[0]:.3f}/{before[1]:.3f}ms; "
+            f"after={after[0]:.3f}/{after[1]:.3f}ms; "
+            f"plans=[{plan_before}] -> [{plan_after}]"
+        )
+        db.close()
+
+
 def main():
     with tempfile.TemporaryDirectory() as directory:
         app = create_app(
@@ -63,6 +107,8 @@ def main():
         client = app.test_client()
         for path in ("/", "/static/app.js", "/static/style.css", "/api/state"):
             print(f"{path}: {measure_requests(client, path)}")
+
+        benchmark_queue_order_index()
 
         search_output = json.dumps(
             {"entries": [{"id": "AbCdEf12345", "title": "Local benchmark", "duration": 180}]}

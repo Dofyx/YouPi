@@ -64,6 +64,7 @@ def _initialize_database(database_path):
                 duration INTEGER NOT NULL DEFAULT 0,
                 position INTEGER NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS queue_position_id_idx ON queue(position, id);
             CREATE TABLE IF NOT EXISTS player (
                 singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
                 current_id INTEGER,
