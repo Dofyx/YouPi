@@ -83,6 +83,14 @@ Les tests API (lecteur simule, aucune connexion Internet requise) se lancent ave
 python3 -m unittest discover -s tests
 ```
 
+Pour mesurer les parcours HTTP locaux sans solliciter YouTube :
+
+```sh
+python3 tests/benchmark_performance.py
+```
+
+Le script mesure l'accueil, les fichiers statiques, `/api/state` avec une file artificielle de 100 titres et les recherches répétées avec yt-dlp simulé; les durées réseau réelles et les performances du Raspberry Pi doivent être évaluées séparément.
+
 ## API locale
 
 Les routes publiques JSON incluent `GET /api/state`, `POST /api/search`, `POST /api/queue`, `POST /api/queue/clear`, `POST /api/player/{play,pause,stop,next,previous}`, `POST /api/volume`, `DELETE /api/queue/<id>` et `POST /api/queue/<id>/move`. Les routes d'administration (`/api/admin/wifi/*` et `/api/admin/audio/*`) exigent une session administrateur.

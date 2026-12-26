@@ -20,6 +20,7 @@ class Element {
     this.hidden = false;
     this.value = "";
     this.textContent = "";
+    this.replaceChildrenCalls = 0;
   }
 
   addEventListener(name, callback) {
@@ -31,6 +32,7 @@ class Element {
   }
 
   replaceChildren(...children) {
+    this.replaceChildrenCalls += 1;
     this.children = children;
   }
 
@@ -61,7 +63,13 @@ test("queue reset asks before stopping playback and clearing every title", async
   const elements = new Map(selectors.map((selector) => [selector, new Element()]));
   const clearButton = elements.get("#clear-queue");
   let state = {
-    queue: [{ id: 8, title: "Current track", thumbnail: "/api/thumbnail/AbCdEf12345", duration: 90 }],
+    queue: Array.from({ length: 100 }, (_, index) => ({
+      id: index + 1,
+      title: `Queue item ${index + 1}`,
+      url: `https://www.youtube.com/watch?v=AbCdEf${String(index).padStart(6, "0")}`,
+      thumbnail: "/api/thumbnail/AbCdEf12345",
+      duration: 90,
+    })),
     current_id: 8,
     status: "playing",
     volume: 60,
@@ -69,13 +77,20 @@ test("queue reset asks before stopping playback and clearing every title", async
   let confirmResult = false;
   const confirmations = [];
   const requests = [];
+  const documentListeners = {};
+  const scheduledTimers = [];
   const document = {
+    hidden: false,
+    visibilityState: "visible",
     querySelector(selector) {
       if (selector === 'meta[name="csrf-token"]') return { content: "test-csrf" };
       return elements.get(selector);
     },
     querySelectorAll() {
       return [];
+    },
+    addEventListener(name, callback) {
+      documentListeners[name] = callback;
     },
     createElement(tagName) {
       return new Element(tagName);
@@ -99,10 +114,8 @@ test("queue reset asks before stopping playback and clearing every title", async
       },
     },
     clearTimeout() {},
-    setTimeout() {
-      return 1;
-    },
-    setInterval() {
+    setTimeout(callback, delay) {
+      scheduledTimers.push({ callback, delay });
       return 1;
     },
   };
@@ -133,4 +146,83 @@ test("queue reset asks before stopping playback and clearing every title", async
   await clearButton.listeners.click();
   assert.equal(requests.length, requestCount);
   assert.equal(confirmations.length, confirmationCount);
+});
+
+test("unchanged polling skips queue DOM work and pauses while the page is hidden", async () => {
+  const selectors = [
+    "#search-form", "#query", "#search-message", "#search-results",
+    "#current-cover", "#player-heading", "#player-subtitle", "#player-state",
+    "#volume", "#volume-value", "#queue-count", "#queue-caption",
+    "#queue-empty", "#queue-list", "#toast", "#clear-queue",
+  ];
+  const elements = new Map(selectors.map((selector) => [selector, new Element()]));
+  const queueList = elements.get("#queue-list");
+  const requests = [];
+  const documentListeners = {};
+  const scheduledTimers = [];
+  let state = {
+    queue: Array.from({ length: 100 }, (_, index) => ({
+      id: index + 1,
+      title: `A long-lived queue item ${index + 1}`,
+      url: `https://www.youtube.com/watch?v=AbCdEf${String(index).padStart(6, "0")}`,
+      thumbnail: "/api/thumbnail/AbCdEf12345",
+      duration: 90,
+    })),
+    current_id: 8,
+    status: "playing",
+    volume: 60,
+  };
+  const document = {
+    hidden: false,
+    visibilityState: "visible",
+    querySelector(selector) {
+      if (selector === 'meta[name="csrf-token"]') return { content: "test-csrf" };
+      return elements.get(selector);
+    },
+    querySelectorAll() { return []; },
+    addEventListener(name, callback) { documentListeners[name] = callback; },
+    createElement(tagName) { return new Element(tagName); },
+  };
+  const fetch = async (url, options = {}) => {
+    requests.push({ url, options });
+    return { ok: true, json: async () => state };
+  };
+  const context = {
+    document,
+    fetch,
+    window: { confirm: () => false },
+    clearTimeout() {},
+    setTimeout(callback, delay) {
+      scheduledTimers.push({ callback, delay });
+      return scheduledTimers.length;
+    },
+  };
+  vm.runInNewContext(
+    fs.readFileSync(path.join(__dirname, "../webflask/static/app.js"), "utf8"),
+    context,
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(queueList.replaceChildrenCalls, 1);
+  assert.equal(queueList.children.length, 100);
+  const createdItems = queueList.children.slice();
+  const poll = scheduledTimers.find((timer) => timer.delay === 4000);
+  assert.ok(poll);
+  await poll.callback();
+
+  assert.equal(requests.filter(({ url }) => url === "/api/state").length, 2);
+  assert.equal(queueList.replaceChildrenCalls, 1);
+  assert.deepEqual(queueList.children, createdItems);
+
+  const timersBeforeHide = scheduledTimers.length;
+  document.hidden = true;
+  document.visibilityState = "hidden";
+  documentListeners.visibilitychange();
+  assert.equal(scheduledTimers.length, timersBeforeHide);
+
+  document.hidden = false;
+  document.visibilityState = "visible";
+  await documentListeners.visibilitychange();
+  assert.equal(requests.filter(({ url }) => url === "/api/state").length, 3);
+  assert.equal(scheduledTimers.at(-1).delay, 4000);
 });

@@ -1,6 +1,10 @@
 const $ = (selector) => document.querySelector(selector);
 const fallbackCover = "/static/youpi.png";
+const STATE_REFRESH_INTERVAL = 4000;
 let currentState = null;
+let queueRenderKey = null;
+let stateRefreshInFlight = null;
+let stateRefreshTimer = null;
 let toastTimer;
 
 async function api(url, options = {}) {
@@ -73,7 +77,7 @@ function renderSearchResult(track) {
     try {
       await api("/api/queue", { method: "POST", body: JSON.stringify(track) });
       notify("Morceau ajouté à la file");
-      await refreshState();
+      await refreshState(true);
     } catch (error) {
       notify(error.message);
       add.disabled = false;
@@ -129,7 +133,7 @@ function renderQueueItem(track, index, state) {
   remove.addEventListener("click", async () => {
     try {
       await api(`/api/queue/${track.id}`, { method: "DELETE" });
-      await refreshState();
+      await refreshState(true);
     } catch (error) {
       notify(error.message);
     }
@@ -157,17 +161,49 @@ function renderState(state) {
   $("#queue-caption").textContent = state.queue.length ? `${state.queue.length} titre${state.queue.length > 1 ? "s" : ""}` : "";
   $("#queue-empty").hidden = state.queue.length > 0;
   $("#clear-queue").disabled = state.queue.length === 0;
-  const list = $("#queue-list");
-  list.replaceChildren(...state.queue.map((track, index) => renderQueueItem(track, index, state)));
-}
-
-async function refreshState() {
-  try {
-    renderState(await api("/api/state"));
-  } catch (error) {
-    $("#player-subtitle").textContent = error.message;
+  const nextQueueRenderKey = JSON.stringify([state.queue, state.current_id]);
+  if (nextQueueRenderKey !== queueRenderKey) {
+    const list = $("#queue-list");
+    list.replaceChildren(...state.queue.map((track, index) => renderQueueItem(track, index, state)));
+    queueRenderKey = nextQueueRenderKey;
   }
 }
+
+async function refreshState(force = false) {
+  if (stateRefreshInFlight) {
+    if (!force) return stateRefreshInFlight;
+    await stateRefreshInFlight;
+    if (stateRefreshInFlight) return stateRefreshInFlight;
+  }
+  stateRefreshInFlight = api("/api/state")
+    .then(renderState)
+    .catch((error) => {
+      $("#player-subtitle").textContent = error.message;
+    })
+    .finally(() => {
+      stateRefreshInFlight = null;
+    });
+  return stateRefreshInFlight;
+}
+
+function scheduleStateRefresh() {
+  clearTimeout(stateRefreshTimer);
+  stateRefreshTimer = null;
+  if (document.hidden) return;
+  stateRefreshTimer = setTimeout(async () => {
+    await refreshState();
+    scheduleStateRefresh();
+  }, STATE_REFRESH_INTERVAL);
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    clearTimeout(stateRefreshTimer);
+    stateRefreshTimer = null;
+    return;
+  }
+  refreshState().finally(scheduleStateRefresh);
+});
 
 async function changePosition(trackId, position) {
   try {
@@ -175,7 +211,7 @@ async function changePosition(trackId, position) {
       method: "POST",
       body: JSON.stringify({ position }),
     });
-    await refreshState();
+    await refreshState(true);
   } catch (error) {
     notify(error.message);
   }
@@ -207,7 +243,7 @@ document.querySelectorAll("[data-player]").forEach((button) => {
   button.addEventListener("click", async () => {
     try {
       await api(`/api/player/${button.dataset.player}`, { method: "POST" });
-      await refreshState();
+      await refreshState(true);
     } catch (error) {
       notify(error.message);
     }
@@ -224,7 +260,7 @@ $("#clear-queue").addEventListener("click", async () => {
   try {
     await api("/api/queue/clear", { method: "POST" });
     notify("File vidée et lecture arrêtée");
-    await refreshState();
+    await refreshState(true);
   } catch (error) {
     notify(error.message);
   } finally {
@@ -247,4 +283,4 @@ $("#volume").addEventListener("change", async (event) => {
 });
 
 refreshState();
-setInterval(refreshState, 4000);
+scheduleStateRefresh();

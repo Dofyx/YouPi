@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+from collections import OrderedDict
 from contextlib import closing
 from functools import wraps
 from urllib.error import HTTPError, URLError
@@ -31,6 +32,10 @@ ADMIN_PASSWORD_HASH = os.environ.get("YOUPI_ADMIN_PASSWORD_HASH", "")
 ADMIN_SECRET_KEY = os.environ.get("YOUPI_SECRET_KEY")
 ADMIN_AUDIO_HELPER = os.environ.get("YOUPI_AUDIO_HELPER", "/usr/local/lib/youpi/audio-helper")
 YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
+SEARCH_CACHE_TTL = 20
+SEARCH_CACHE_MAX_ENTRIES = 32
+_SEARCH_CACHE = OrderedDict()
+_SEARCH_CACHE_LOCK = threading.Lock()
 
 
 class ApiError(Exception):
@@ -193,6 +198,30 @@ def _search_youtube(query, binary):
             }
         )
     return results
+
+
+def _search_youtube_cached(query, binary):
+    query = query.strip() if isinstance(query, str) else ""
+    if not query or len(query) > 200:
+        raise ApiError("Saisissez une recherche de 1 à 200 caractères.")
+    cache_key = (binary, query)
+    now = time.monotonic()
+    with _SEARCH_CACHE_LOCK:
+        cached = _SEARCH_CACHE.get(cache_key)
+        if cached:
+            cached_at, results = cached
+            if now - cached_at < SEARCH_CACHE_TTL:
+                _SEARCH_CACHE.move_to_end(cache_key)
+                return [dict(track) for track in results]
+            del _SEARCH_CACHE[cache_key]
+
+    results = _search_youtube(query, binary)
+    with _SEARCH_CACHE_LOCK:
+        _SEARCH_CACHE[cache_key] = (time.monotonic(), results)
+        _SEARCH_CACHE.move_to_end(cache_key)
+        while len(_SEARCH_CACHE) > SEARCH_CACHE_MAX_ENTRIES:
+            _SEARCH_CACHE.popitem(last=False)
+    return [dict(track) for track in results]
 
 
 class VlcController:
@@ -801,7 +830,7 @@ def create_app(config=None, controller=None):
         results = (
             provider(data.get("query"))
             if provider
-            else _search_youtube(data.get("query"), app.config["YTDLP_BINARY"])
+            else _search_youtube_cached(data.get("query"), app.config["YTDLP_BINARY"])
         )
         for track in results:
             track["thumbnail"] = _thumbnail_path(track.get("url"))

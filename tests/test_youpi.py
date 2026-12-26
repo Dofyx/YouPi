@@ -15,6 +15,10 @@ from werkzeug.security import generate_password_hash
 from webflask.youpi import (
     ApiError,
     VlcController,
+    _SEARCH_CACHE,
+    _SEARCH_CACHE_LOCK,
+    SEARCH_CACHE_MAX_ENTRIES,
+    _search_youtube_cached,
     _audio_request,
     _search_youtube,
     _wifi_request,
@@ -94,6 +98,55 @@ class YouPiApiTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 201)
         return response.json["id"]
+
+    @patch("webflask.youpi.subprocess.run")
+    @patch("webflask.youpi.time.monotonic", side_effect=[100, 101, 102, 122, 123])
+    def test_youtube_search_cache_is_bounded_by_ttl_and_returns_copies(self, monotonic, run):
+        with _SEARCH_CACHE_LOCK:
+            _SEARCH_CACHE.clear()
+        run.return_value.stdout = json.dumps(
+            {
+                "entries": [
+                    {
+                        "id": "AbCdEf12345",
+                        "title": "Local cached result",
+                        "duration": 180,
+                    }
+                ]
+            }
+        )
+        try:
+            first = _search_youtube_cached("  jazz piano  ", "yt-dlp")
+            first[0]["title"] = "mutated caller copy"
+            second = _search_youtube_cached("jazz piano", "yt-dlp")
+
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(second[0]["title"], "Local cached result")
+            self.assertEqual(second[0]["thumbnail"], "https://i.ytimg.com/vi/AbCdEf12345/hqdefault.jpg")
+
+            third = _search_youtube_cached("jazz piano", "yt-dlp")
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(third[0]["title"], "Local cached result")
+        finally:
+            with _SEARCH_CACHE_LOCK:
+                _SEARCH_CACHE.clear()
+
+    @patch("webflask.youpi.subprocess.run")
+    @patch("webflask.youpi.time.monotonic", return_value=100)
+    def test_youtube_search_cache_evicts_old_queries(self, monotonic, run):
+        with _SEARCH_CACHE_LOCK:
+            _SEARCH_CACHE.clear()
+        run.return_value.stdout = json.dumps({"entries": []})
+        try:
+            for index in range(SEARCH_CACHE_MAX_ENTRIES + 1):
+                _search_youtube_cached(f"query {index}", "yt-dlp")
+            with _SEARCH_CACHE_LOCK:
+                self.assertEqual(len(_SEARCH_CACHE), SEARCH_CACHE_MAX_ENTRIES)
+                self.assertNotIn(("yt-dlp", "query 0"), _SEARCH_CACHE)
+                self.assertIn(("yt-dlp", f"query {SEARCH_CACHE_MAX_ENTRIES}"), _SEARCH_CACHE)
+        finally:
+            with _SEARCH_CACHE_LOCK:
+                _SEARCH_CACHE.clear()
 
     def login_admin(self):
         page = self.client.get("/admin/login")
