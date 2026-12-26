@@ -50,6 +50,8 @@ test("queue reset asks before stopping playback and clearing every title", async
     "#current-cover",
     "#player-heading",
     "#player-subtitle",
+    "#playback-time-elapsed",
+    "#playback-time-duration",
     "#player-state",
     "#volume",
     "#volume-value",
@@ -73,6 +75,7 @@ test("queue reset asks before stopping playback and clearing every title", async
     current_id: 8,
     status: "playing",
     volume: 60,
+    elapsed_seconds: 65,
   };
   let confirmResult = false;
   const confirmations = [];
@@ -118,6 +121,7 @@ test("queue reset asks before stopping playback and clearing every title", async
       scheduledTimers.push({ callback, delay });
       return 1;
     },
+    performance: { now: () => 0 },
   };
 
   vm.runInNewContext(
@@ -126,6 +130,8 @@ test("queue reset asks before stopping playback and clearing every title", async
   );
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(clearButton.disabled, false);
+  assert.equal(elements.get("#playback-time-elapsed").textContent, "1:05");
+  assert.equal(elements.get("#playback-time-duration").textContent, "1:30");
 
   await clearButton.listeners.click();
   assert.equal(requests.some((request) => request.url === "/api/queue/clear"), false);
@@ -152,6 +158,7 @@ test("unchanged polling skips queue DOM work and pauses while the page is hidden
   const selectors = [
     "#search-form", "#query", "#search-message", "#search-results",
     "#current-cover", "#player-heading", "#player-subtitle", "#player-state",
+    "#playback-time-elapsed", "#playback-time-duration",
     "#volume", "#volume-value", "#queue-count", "#queue-caption",
     "#queue-empty", "#queue-list", "#toast", "#clear-queue",
   ];
@@ -171,7 +178,9 @@ test("unchanged polling skips queue DOM work and pauses while the page is hidden
     current_id: 8,
     status: "playing",
     volume: 60,
+    elapsed_seconds: 65,
   };
+  let now = 0;
   const document = {
     hidden: false,
     visibilityState: "visible",
@@ -196,6 +205,7 @@ test("unchanged polling skips queue DOM work and pauses while the page is hidden
       scheduledTimers.push({ callback, delay });
       return scheduledTimers.length;
     },
+    performance: { now: () => now },
   };
   vm.runInNewContext(
     fs.readFileSync(path.join(__dirname, "../webflask/static/app.js"), "utf8"),
@@ -205,6 +215,11 @@ test("unchanged polling skips queue DOM work and pauses while the page is hidden
 
   assert.equal(queueList.replaceChildrenCalls, 1);
   assert.equal(queueList.children.length, 100);
+  const elapsedDisplay = elements.get("#playback-time-elapsed");
+  assert.equal(elapsedDisplay.textContent, "1:05");
+  now = 2100;
+  scheduledTimers.filter((timer) => timer.delay === 1000).at(-1).callback();
+  assert.equal(elapsedDisplay.textContent, "1:07");
   const createdItems = queueList.children.slice();
   const poll = scheduledTimers.find((timer) => timer.delay === 4000);
   assert.ok(poll);
@@ -213,6 +228,23 @@ test("unchanged polling skips queue DOM work and pauses while the page is hidden
   assert.equal(requests.filter(({ url }) => url === "/api/state").length, 2);
   assert.equal(queueList.replaceChildrenCalls, 1);
   assert.deepEqual(queueList.children, createdItems);
+
+  state = { ...state, status: "paused", elapsed_seconds: 72 };
+  now = 4000;
+  await poll.callback();
+  assert.equal(elapsedDisplay.textContent, "1:12");
+  now = 15000;
+  scheduledTimers.filter((timer) => timer.delay === 1000).at(-1).callback();
+  assert.equal(elapsedDisplay.textContent, "1:12");
+  state = {
+    ...state,
+    elapsed_seconds: 3661,
+    queue: state.queue.map((track) => track.id === state.current_id
+      ? { ...track, duration: 9000 }
+      : track),
+  };
+  await poll.callback();
+  assert.equal(elapsedDisplay.textContent, "1:01:01");
 
   const timersBeforeHide = scheduledTimers.length;
   document.hidden = true;
@@ -223,6 +255,6 @@ test("unchanged polling skips queue DOM work and pauses while the page is hidden
   document.hidden = false;
   document.visibilityState = "visible";
   await documentListeners.visibilitychange();
-  assert.equal(requests.filter(({ url }) => url === "/api/state").length, 3);
-  assert.equal(scheduledTimers.at(-1).delay, 4000);
+  assert.equal(requests.filter(({ url }) => url === "/api/state").length, 5);
+  assert.equal(scheduledTimers.filter((timer) => timer.delay === 4000).at(-1).delay, 4000);
 });

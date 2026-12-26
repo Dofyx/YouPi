@@ -20,6 +20,7 @@ from webflask.youpi import (
     SEARCH_CACHE_MAX_ENTRIES,
     _search_youtube_cached,
     _connect,
+    _initialize_database,
     _audio_request,
     _search_youtube,
     _wifi_request,
@@ -639,6 +640,47 @@ class YouPiApiTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/state").json["volume"], 73)
         self.assertEqual(self.client.post("/api/player/stop").status_code, 200)
         self.assertEqual(self.client.get("/api/state").json["status"], "stopped")
+
+    def test_playback_elapsed_time_accumulates_and_freezes_when_paused(self):
+        self.add_track("Premier", "AbCdEf12345")
+        with patch("webflask.youpi.time.time", return_value=1000):
+            self.assertEqual(self.client.post("/api/player/play").status_code, 200)
+        with patch("webflask.youpi.time.time", return_value=1037):
+            self.assertEqual(self.client.get("/api/state").json["elapsed_seconds"], 37)
+        with patch("webflask.youpi.time.time", return_value=1042):
+            self.assertEqual(self.client.post("/api/player/pause").status_code, 200)
+        with patch("webflask.youpi.time.time", return_value=1100):
+            self.assertEqual(self.client.get("/api/state").json["elapsed_seconds"], 42)
+        with patch("webflask.youpi.time.time", return_value=2000):
+            self.assertEqual(self.client.post("/api/player/pause").status_code, 200)
+        with patch("webflask.youpi.time.time", return_value=2003):
+            self.assertEqual(self.client.get("/api/state").json["elapsed_seconds"], 45)
+        self.client.post("/api/player/stop")
+        self.assertEqual(self.client.get("/api/state").json["elapsed_seconds"], 0)
+
+    def test_existing_player_database_gets_elapsed_time_column(self):
+        database_path = Path(self.directory.name) / "legacy.sqlite3"
+        with closing(sqlite3.connect(database_path)) as db:
+            db.execute(
+                "CREATE TABLE player (singleton INTEGER PRIMARY KEY, current_id INTEGER, "
+                "status TEXT NOT NULL DEFAULT 'stopped', volume INTEGER NOT NULL DEFAULT 60, "
+                "started_at REAL NOT NULL DEFAULT 0)"
+            )
+            db.execute(
+                "INSERT INTO player (singleton, status, volume, started_at) "
+                "VALUES (1, 'stopped', 60, 0)"
+            )
+            db.commit()
+
+        _initialize_database(database_path)
+
+        with closing(sqlite3.connect(database_path)) as db:
+            columns = {row[1] for row in db.execute("PRAGMA table_info(player)")}
+            self.assertIn("elapsed_seconds", columns)
+            self.assertEqual(
+                db.execute("SELECT elapsed_seconds FROM player WHERE singleton = 1").fetchone()[0],
+                0,
+            )
 
     def test_player_start_surfaces_vlc_rejection_instead_of_reporting_success(self):
         self.add_track("Premier", "AbCdEf12345")

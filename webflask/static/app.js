@@ -5,6 +5,11 @@ let currentState = null;
 let queueRenderKey = null;
 let stateRefreshInFlight = null;
 let stateRefreshTimer = null;
+let playbackTimeTimer = null;
+let playbackElapsedBase = 0;
+let playbackElapsedAt = 0;
+let playbackDuration = 0;
+let playbackStatus = "stopped";
 let toastTimer;
 
 async function api(url, options = {}) {
@@ -40,6 +45,35 @@ function formatDuration(seconds) {
   const minutes = Math.floor(seconds / 60);
   const remaining = seconds % 60;
   return `${minutes}:${String(remaining).padStart(2, "0")}`;
+}
+
+function formatElapsed(seconds) {
+  const elapsed = Math.max(0, Math.floor(Number(seconds) || 0));
+  const hours = Math.floor(elapsed / 3600);
+  const minutes = Math.floor((elapsed % 3600) / 60);
+  const remaining = elapsed % 60;
+  return hours
+    ? `${hours}:${String(minutes).padStart(2, "0")}:${String(remaining).padStart(2, "0")}`
+    : `${minutes}:${String(remaining).padStart(2, "0")}`;
+}
+
+function renderPlaybackTime() {
+  const elapsed = playbackStatus === "playing"
+    ? playbackElapsedBase + Math.floor((performance.now() - playbackElapsedAt) / 1000)
+    : playbackElapsedBase;
+  const cappedElapsed = playbackDuration > 0 ? Math.min(elapsed, playbackDuration) : elapsed;
+  $("#playback-time-elapsed").textContent = formatElapsed(cappedElapsed);
+  $("#playback-time-duration").textContent = formatDuration(playbackDuration);
+}
+
+function schedulePlaybackTime() {
+  clearTimeout(playbackTimeTimer);
+  playbackTimeTimer = null;
+  if (document.hidden) return;
+  playbackTimeTimer = setTimeout(() => {
+    renderPlaybackTime();
+    schedulePlaybackTime();
+  }, 1000);
 }
 
 function createTrackImage(track) {
@@ -146,6 +180,11 @@ function renderQueueItem(track, index, state) {
 function renderState(state) {
   currentState = state;
   const current = state.queue.find((track) => track.id === state.current_id);
+  playbackStatus = state.status;
+  playbackElapsedBase = current ? Math.max(0, Number(state.elapsed_seconds) || 0) : 0;
+  playbackElapsedAt = performance.now();
+  playbackDuration = current?.duration || 0;
+  renderPlaybackTime();
   $("#current-cover").src = current?.thumbnail || fallbackCover;
   $("#current-cover").onerror = () => { $("#current-cover").src = fallbackCover; };
   $("#player-heading").textContent = current?.title || "Bienvenue sur YouPi";
@@ -200,8 +239,12 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     clearTimeout(stateRefreshTimer);
     stateRefreshTimer = null;
+    clearTimeout(playbackTimeTimer);
+    playbackTimeTimer = null;
     return;
   }
+  renderPlaybackTime();
+  schedulePlaybackTime();
   refreshState().finally(scheduleStateRefresh);
 });
 
@@ -284,3 +327,4 @@ $("#volume").addEventListener("change", async (event) => {
 
 refreshState();
 scheduleStateRefresh();
+schedulePlaybackTime();

@@ -70,11 +70,19 @@ def _initialize_database(database_path):
                 current_id INTEGER,
                 status TEXT NOT NULL DEFAULT 'stopped',
                 volume INTEGER NOT NULL DEFAULT 60,
-                started_at REAL NOT NULL DEFAULT 0
+                started_at REAL NOT NULL DEFAULT 0,
+                elapsed_seconds INTEGER NOT NULL DEFAULT 0
             );
             INSERT OR IGNORE INTO player (singleton) VALUES (1);
             """
         )
+        player_columns = {
+            row["name"] for row in db.execute("PRAGMA table_info(player)").fetchall()
+        }
+        if "elapsed_seconds" not in player_columns:
+            db.execute(
+                "ALTER TABLE player ADD COLUMN elapsed_seconds INTEGER NOT NULL DEFAULT 0"
+            )
         db.commit()
 
 
@@ -422,6 +430,9 @@ class Speaker:
         with closing(_connect(self.database_path)) as db:
             player = db.execute("SELECT * FROM player WHERE singleton = 1").fetchone()
             queue = db.execute("SELECT * FROM queue ORDER BY position, id").fetchall()
+        elapsed_seconds = player["elapsed_seconds"]
+        if player["status"] == "playing" and player["started_at"] > 0:
+            elapsed_seconds += max(0, int(time.time() - player["started_at"]))
         tracks = []
         for row in queue:
             track = dict(row)
@@ -432,6 +443,7 @@ class Speaker:
             "current_id": player["current_id"],
             "status": player["status"],
             "volume": player["volume"],
+            "elapsed_seconds": elapsed_seconds,
         }
 
     def _player(self):
@@ -450,7 +462,8 @@ class Speaker:
         self.controller.play(track["url"])
         with closing(_connect(self.database_path)) as db:
             db.execute(
-                "UPDATE player SET current_id = ?, status = 'playing', started_at = ? WHERE singleton = 1",
+                "UPDATE player SET current_id = ?, status = 'playing', started_at = ?, "
+                "elapsed_seconds = 0 WHERE singleton = 1",
                 (track_id, time.time()),
             )
             db.commit()
@@ -461,7 +474,10 @@ class Speaker:
             if player["status"] == "paused":
                 self.controller.pause()
                 with closing(_connect(self.database_path)) as db:
-                    db.execute("UPDATE player SET status = 'playing' WHERE singleton = 1")
+                    db.execute(
+                        "UPDATE player SET status = 'playing', started_at = ? WHERE singleton = 1",
+                        (time.time(),),
+                    )
                     db.commit()
                 return
             if player["status"] == "playing":
@@ -481,9 +497,21 @@ class Speaker:
             if player["status"] not in {"playing", "paused"}:
                 return
             self.controller.pause()
-            status = "paused" if player["status"] == "playing" else "playing"
             with closing(_connect(self.database_path)) as db:
-                db.execute("UPDATE player SET status = ? WHERE singleton = 1", (status,))
+                if player["status"] == "playing":
+                    elapsed_seconds = player["elapsed_seconds"] + max(
+                        0, int(time.time() - player["started_at"])
+                    )
+                    db.execute(
+                        "UPDATE player SET status = 'paused', started_at = 0, "
+                        "elapsed_seconds = ? WHERE singleton = 1",
+                        (elapsed_seconds,),
+                    )
+                else:
+                    db.execute(
+                        "UPDATE player SET status = 'playing', started_at = ? WHERE singleton = 1",
+                        (time.time(),),
+                    )
                 db.commit()
 
     def stop(self):
@@ -491,7 +519,8 @@ class Speaker:
             self.controller.stop()
             with closing(_connect(self.database_path)) as db:
                 db.execute(
-                    "UPDATE player SET status = 'stopped', started_at = 0 WHERE singleton = 1"
+                    "UPDATE player SET status = 'stopped', started_at = 0, elapsed_seconds = 0 "
+                    "WHERE singleton = 1"
                 )
                 db.commit()
 
@@ -512,7 +541,8 @@ class Speaker:
                 self.controller.stop()
                 with closing(_connect(self.database_path)) as db:
                     db.execute(
-                        "UPDATE player SET current_id = NULL, status = 'stopped', started_at = 0 WHERE singleton = 1"
+                        "UPDATE player SET current_id = NULL, status = 'stopped', "
+                        "started_at = 0, elapsed_seconds = 0 WHERE singleton = 1"
                     )
                     db.commit()
                 return
@@ -558,7 +588,8 @@ class Speaker:
                 )
                 if was_current:
                     db.execute(
-                        "UPDATE player SET current_id = NULL, status = 'stopped', started_at = 0 WHERE singleton = 1"
+                        "UPDATE player SET current_id = NULL, status = 'stopped', "
+                        "started_at = 0, elapsed_seconds = 0 WHERE singleton = 1"
                     )
                 db.commit()
             if was_current and was_playing and has_remaining_tracks:
@@ -572,8 +603,8 @@ class Speaker:
                 self.controller.stop()
                 db.execute("DELETE FROM queue")
                 db.execute(
-                    "UPDATE player SET current_id = NULL, status = 'stopped', started_at = 0 "
-                    "WHERE singleton = 1"
+                    "UPDATE player SET current_id = NULL, status = 'stopped', started_at = 0, "
+                    "elapsed_seconds = 0 WHERE singleton = 1"
                 )
                 db.commit()
 
