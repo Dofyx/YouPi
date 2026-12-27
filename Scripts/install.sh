@@ -70,6 +70,7 @@ fi
 AP_PASSWORD=$(cat /etc/youpi/ap-password)
 
     if [ ! -f /etc/youpi/admin.env ]; then
+        rm -f /var/lib/youpi/admin-password.hash
         ADMIN_PASSWORD=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
         ADMIN_PASSWORD_HASH=$(printf '%s' "$ADMIN_PASSWORD" | python3 -c \
             'import sys; from werkzeug.security import generate_password_hash; print(generate_password_hash(sys.stdin.read(), method="pbkdf2:sha256:600000"))')

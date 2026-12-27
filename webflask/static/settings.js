@@ -18,9 +18,16 @@ function showMessage(element, message, error = false) {
   element.classList.toggle("error", error);
 }
 
+function localizedError(error) {
+  if (error instanceof TypeError || error?.name === "TypeError") {
+    return "Impossible de joindre l’enceinte. Vérifiez le réseau local puis réessayez.";
+  }
+  return error.message || "Une erreur inattendue est survenue.";
+}
+
 function renderAudioOutputs(data) {
   const select = document.querySelector("#audio-output");
-  select.replaceChildren(new Option("Sortie système (default)", "default"));
+  select.replaceChildren(new Option("Sortie système (par défaut)", "default"));
   const outputGroups = new Map();
   for (const output of data.outputs) {
     if (!outputGroups.has(output.kind)) {
@@ -32,7 +39,7 @@ function renderAudioOutputs(data) {
     outputGroups.get(output.kind).append(new Option(output.label, output.id));
   }
   if (data.selected !== "default" && !data.outputs.some((output) => output.id === data.selected)) {
-    select.add(new Option(`Sortie enregistrée absente (${data.selected})`, data.selected));
+    select.add(new Option(`Sortie enregistrée indisponible (${data.selected})`, data.selected));
   }
   select.value = data.selected;
   select.dataset.selected = data.selected;
@@ -56,7 +63,7 @@ async function scanAudio() {
   try {
     renderAudioOutputs(await api("/api/admin/audio/outputs"));
   } catch (error) {
-    showMessage(document.querySelector("#audio-message"), error.message, true);
+    showMessage(document.querySelector("#audio-message"), localizedError(error), true);
   } finally {
     button.disabled = false;
   }
@@ -80,7 +87,40 @@ document.querySelector("#audio-form").addEventListener("submit", async (event) =
     }));
     showMessage(message, "Sortie audio enregistrée. Le lecteur a redémarré.");
   } catch (error) {
-    showMessage(message, error.message, true);
+    showMessage(message, localizedError(error), true);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.querySelector("#admin-password-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = document.querySelector("#admin-password-form");
+  const currentPassword = document.querySelector("#current-admin-password").value;
+  const newPassword = document.querySelector("#new-admin-password").value;
+  const confirmation = document.querySelector("#confirm-admin-password").value;
+  const button = document.querySelector("#change-admin-password");
+  const message = document.querySelector("#password-message");
+  if (newPassword !== confirmation) {
+    showMessage(message, "La confirmation ne correspond pas au nouveau mot de passe.", true);
+    return;
+  }
+  button.disabled = true;
+  showMessage(message, "Modification du mot de passe…");
+  try {
+    await api("/api/admin/password", {
+      method: "POST",
+      body: JSON.stringify({
+        current_password: currentPassword,
+        new_password: newPassword,
+        confirmation,
+      }),
+    });
+    form.reset();
+    showMessage(message, "Mot de passe modifié. Reconnexion nécessaire.");
+    setTimeout(() => window.location.assign("/admin/login"), 1200);
+  } catch (error) {
+    showMessage(message, localizedError(error), true);
   } finally {
     button.disabled = false;
   }
@@ -108,7 +148,7 @@ async function scanWifi() {
         : "Aucun réseau détecté.",
     );
   } catch (error) {
-    showMessage(message, error.message, true);
+    showMessage(message, localizedError(error), true);
   } finally {
     button.disabled = false;
   }
@@ -135,7 +175,7 @@ document.querySelector("#wifi-form").addEventListener("submit", async (event) =>
     document.querySelector("#wifi-password").value = "";
     showMessage(message, result.message);
   } catch (error) {
-    const disconnected = error instanceof TypeError;
+    const disconnected = error instanceof TypeError || error?.name === "TypeError";
     showMessage(
       message,
       disconnected

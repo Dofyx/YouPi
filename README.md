@@ -23,15 +23,17 @@ L'installation detecte le nom de version du systeme et accepte Raspberry Pi OS T
    ```
 
    L'installation cree un compte systeme `youpi`, le lecteur VLC sans interface graphique, un service web, un point d'acces de secours protege et un utilitaire Wi-Fi privilegie limite. Flask vient du paquet Raspberry Pi OS; yt-dlp est installe dans l'environnement virtuel. L'installateur affiche le mot de passe Wi-Fi temporaire du point d'acces.
-3. Branchez une enceinte amplifiee ou un amplificateur sur la sortie audio voulue. La sortie systeme par defaut reste active jusqu'a ce que l'administrateur choisisse une sortie detectee dans **Settings**.
+3. Branchez une enceinte amplifiee ou un amplificateur sur la sortie audio voulue. La sortie systeme par defaut reste active jusqu'a ce que l'administrateur choisisse une sortie detectee dans **Réglages**.
 4. Depuis un telephone ou un ordinateur du reseau local, ouvrez `http://<nom-du-Pi>.local` (le nom actuel est affiche par l'installateur). Si aucun reseau Wi-Fi connu n'est disponible, connectez-vous au point d'acces **YouPi-Setup**, entrez le mot de passe affiche par l'installateur, puis ouvrez `http://10.42.0.1`.
-5. Pour la premiere configuration du Wi-Fi, ouvrez **Settings**, saisissez le mot de passe administrateur affiche une seule fois par l'installateur, puis choisissez le reseau de la maison. Le Pi ne remplace le profil existant qu'apres une tentative de connexion reussie. Apres la bascule, reconnectez votre telephone au reseau de la maison et ouvrez `http://<nom-du-Pi>.local`.
+5. Pour la premiere configuration du Wi-Fi, ouvrez **Réglages**, saisissez le mot de passe administrateur affiche une seule fois par l'installateur, puis choisissez le reseau de la maison. Le Pi ne remplace le profil existant qu'apres une tentative de connexion reussie. Apres la bascule, reconnectez votre telephone au reseau de la maison et ouvrez `http://<nom-du-Pi>.local`.
 
 Le point d'acces **YouPi-Setup** est un reseau de secours. Un reseau enregistre est prefere; si aucun reseau enregistre n'est disponible, le point d'acces est utilise. Il n'y a pas de portail captif: sur le reseau temporaire, il faut ouvrir l'adresse ci-dessus dans le navigateur. Les appareils peuvent avertir que le point d'acces n'a pas Internet; choisissez de rester connecte.
 
 Pour mettre a jour une installation existante, mettez le depot a jour puis relancez `sudo ./Scripts/install.sh`. L'installateur regenere le mot de passe de controle VLC et redemarre les services; il n'est plus place dans les arguments du processus VLC. Il conserve le mot de passe administrateur existant et ne l'affiche qu'a sa creation initiale.
 
-Si le mot de passe administrateur initial a ete perdu, supprimez uniquement `/etc/youpi/admin.env` avec les droits root puis relancez l'installateur; un nouveau mot de passe est genere et affiche, et les sessions anterieures sont invalidees.
+Pour changer le mot de passe administrateur, ouvrez **Réglages** puis **Mot de passe administrateur**. Saisissez le mot de passe actuel et le nouveau deux fois. Il doit comporter de 12 a 128 caracteres; les espaces sont autorises, mais pas les caracteres de controle. Le mot de passe n'est jamais renvoye par l'API ni consigne dans les journaux. Seuls des hash PBKDF2 sont stockes : le hash initial reste dans `/etc/youpi/admin.env` (lisible par root) et, apres modification, le hash actif est ecrit dans `/var/lib/youpi/admin-password.hash` avec des droits `0600`. Le changement est applique sans redemarrer le service web et invalide les sessions d'administration en cours; reconnectez-vous avec le nouveau mot de passe.
+
+Si le mot de passe est oublie, supprimez uniquement `/etc/youpi/admin.env` avec les droits root puis relancez `sudo ./Scripts/install.sh`. L'installateur genere et affiche un nouveau mot de passe initial, efface le hash de remplacement et regenere la cle de session. Les sessions precedentes sont alors invalidees. Ne supprimez pas la base de donnees ni les autres fichiers de `/var/lib/youpi`.
 
 ## Utilisation
 
@@ -39,12 +41,12 @@ Si le mot de passe administrateur initial a ete perdu, supprimez uniquement `/et
 - **File** : consultez les titres, deplacez-les vers le haut ou le bas, retirez un titre ou videz toute la file. Le bouton de reinitialisation demande confirmation, supprime tous les titres et arrete le morceau en cours.
 - **Lecteur** : lecture, pause/reprise, arret, morceau precedent/suivant et volume.
 - **Miniatures** : la pochette du lecteur est affichee au format 16:9 sans deformation; les images sont servies par l'enceinte via une route locale mise en cache par le navigateur.
-- **Settings** : l'administrateur peut configurer le Wi-Fi et choisir une sortie ALSA detectee (jack, HDMI ou USB). Le lecteur redemarre lorsqu'on change la sortie audio; une sortie debranchee est signalee au lieu d'etre selectionnee silencieusement.
+- **Réglages** : l'administrateur peut changer son mot de passe, configurer le Wi-Fi et choisir une sortie ALSA detectee (jack, HDMI ou USB). Le lecteur redemarre lorsqu'on change la sortie audio; une sortie debranchee est signalee au lieu d'etre selectionnee silencieusement.
 - L'interface est adaptee aux telephones et aux ordinateurs; elle actualise l'etat de lecture automatiquement.
 
 ## Reseau et securite
 
-La file reste communautaire : toute personne pouvant atteindre l'enceinte peut ajouter, retirer et reordonner des titres. Les pages et API de configuration sont reservees a l'administrateur et exigent le mot de passe aleatoire affiche une fois pendant l'installation. L'installateur n'inclut aucun mot de passe administrateur par defaut; le hash et la cle de session sont conserves dans `/etc/youpi/admin.env`, lisible uniquement par root. La configuration Wi-Fi et audio passe par des utilitaires privilegies limites aux actions attendues.
+La file reste communautaire : toute personne pouvant atteindre l'enceinte peut ajouter, retirer et reordonner des titres. Les pages et API de configuration sont reservees a l'administrateur et exigent le mot de passe aleatoire affiche une fois pendant l'installation. L'installateur n'inclut aucun mot de passe administrateur par defaut; le hash initial et la cle de session sont conserves dans `/etc/youpi/admin.env`, lisible uniquement par root. Apres un changement, le hash actif est conserve dans `/var/lib/youpi/admin-password.hash`, lisible uniquement par le compte de service et root. La configuration Wi-Fi et audio passe par des utilitaires privilegies limites aux actions attendues.
 
 Le service web ecoute sur le port HTTP standard 80 en tant qu'utilisateur systeme `youpi`; systemd lui accorde uniquement la capacite de lier ce port privilegie. Utilisez YouPi sur un reseau de confiance et **ne transferez pas le port 80 vers Internet**. Le secret VLC et le mot de passe du point d'acces sont conserves dans `/etc/youpi/` et ne sont pas inclus dans le depot.
 

@@ -11,15 +11,18 @@ import sqlite3
 import subprocess
 import threading
 import time
+import tempfile
+import unicodedata
 from collections import OrderedDict
 from contextlib import closing
 from functools import wraps
+from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, urlopen
 
 from flask import Flask, Response, jsonify, redirect, render_template, request, session, url_for
-from werkzeug.security import check_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 
 
 DATABASE_PATH = os.environ.get(
@@ -34,6 +37,8 @@ ADMIN_AUDIO_HELPER = os.environ.get("YOUPI_AUDIO_HELPER", "/usr/local/lib/youpi/
 YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
 SEARCH_CACHE_TTL = 20
 SEARCH_CACHE_MAX_ENTRIES = 32
+ADMIN_PASSWORD_MIN_LENGTH = 12
+ADMIN_PASSWORD_MAX_LENGTH = 128
 _SEARCH_CACHE = OrderedDict()
 _SEARCH_CACHE_LOCK = threading.Lock()
 
@@ -84,6 +89,36 @@ def _initialize_database(database_path):
                 "ALTER TABLE player ADD COLUMN elapsed_seconds INTEGER NOT NULL DEFAULT 0"
             )
         db.commit()
+
+
+def _write_admin_password_hash(path, password_hash):
+    destination = Path(path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_path = tempfile.mkstemp(
+        prefix=".admin-password-",
+        dir=destination.parent,
+    )
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as password_file:
+            os.fchmod(password_file.fileno(), 0o600)
+            password_file.write(password_hash + "\n")
+            password_file.flush()
+            os.fsync(password_file.fileno())
+        os.replace(temporary_path, destination)
+        directory_descriptor = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory_descriptor)
+        finally:
+            os.close(directory_descriptor)
+    finally:
+        try:
+            os.unlink(temporary_path)
+        except FileNotFoundError:
+            pass
+
+
+def _secrets_match(first, second):
+    return hmac.compare_digest(first.encode("utf-8"), second.encode("utf-8"))
 
 
 def _youtube_url(value):
@@ -727,6 +762,8 @@ def create_app(config=None, controller=None):
         WIFI_HELPER=WIFI_HELPER,
         AUDIO_HELPER=ADMIN_AUDIO_HELPER,
         ADMIN_PASSWORD_HASH=ADMIN_PASSWORD_HASH,
+        ADMIN_PASSWORD_HASH_PATH=None,
+        ADMIN_AUTH_EPOCH=secrets.token_urlsafe(32),
         SECRET_KEY=ADMIN_SECRET_KEY,
         START_MONITOR=os.environ.get("YOUPI_START_MONITOR") == "1",
         WIFI_REQUEST=_wifi_request,
@@ -735,6 +772,20 @@ def create_app(config=None, controller=None):
     )
     if config:
         app.config.update(config)
+    if not app.config["ADMIN_PASSWORD_HASH_PATH"]:
+        app.config["ADMIN_PASSWORD_HASH_PATH"] = str(
+            Path(app.config["DATABASE_PATH"]).resolve().parent / "admin-password.hash"
+        )
+    try:
+        stored_admin_password_hash = Path(
+            app.config["ADMIN_PASSWORD_HASH_PATH"]
+        ).read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        pass
+    else:
+        if not stored_admin_password_hash:
+            raise RuntimeError("Le fichier de mot de passe administrateur est vide.")
+        app.config["ADMIN_PASSWORD_HASH"] = stored_admin_password_hash
     app.secret_key = app.config["SECRET_KEY"]
     app.config.update(
         SESSION_COOKIE_HTTPONLY=True,
@@ -781,7 +832,10 @@ def create_app(config=None, controller=None):
         def wrapped(*args, **kwargs):
             if not app.secret_key or not app.config["ADMIN_PASSWORD_HASH"]:
                 raise ApiError("L’accès administrateur n’est pas configuré.", 503)
-            if not session.get("admin_authenticated"):
+            if (
+                not session.get("admin_authenticated")
+                or session.get("admin_auth_epoch") != app.config["ADMIN_AUTH_EPOCH"]
+            ):
                 return redirect(url_for("admin_login"))
             return view(*args, **kwargs)
 
@@ -792,7 +846,10 @@ def create_app(config=None, controller=None):
         def wrapped(*args, **kwargs):
             if not app.secret_key or not app.config["ADMIN_PASSWORD_HASH"]:
                 raise ApiError("L’accès administrateur n’est pas configuré.", 503)
-            if not session.get("admin_authenticated"):
+            if (
+                not session.get("admin_authenticated")
+                or session.get("admin_auth_epoch") != app.config["ADMIN_AUTH_EPOCH"]
+            ):
                 raise ApiError("Authentification administrateur requise.", 401)
             return view(*args, **kwargs)
 
@@ -806,7 +863,11 @@ def create_app(config=None, controller=None):
     def admin_login():
         if not app.secret_key or not app.config["ADMIN_PASSWORD_HASH"]:
             return "Accès administrateur non configuré.", 503
-        if session.get("admin_authenticated") and request.method == "GET":
+        if (
+            session.get("admin_authenticated")
+            and session.get("admin_auth_epoch") == app.config["ADMIN_AUTH_EPOCH"]
+            and request.method == "GET"
+        ):
             return redirect(url_for("settings"))
         if request.method == "POST":
             password = request.form.get("password", "")
@@ -818,6 +879,7 @@ def create_app(config=None, controller=None):
                 ), 401
             session.clear()
             session["admin_authenticated"] = True
+            session["admin_auth_epoch"] = app.config["ADMIN_AUTH_EPOCH"]
             session["csrf_token"] = secrets.token_urlsafe(32)
             return redirect(url_for("settings"))
         session.setdefault("csrf_token", secrets.token_urlsafe(32))
@@ -832,6 +894,53 @@ def create_app(config=None, controller=None):
     @admin_page_required
     def settings():
         return render_template("settings.html", csrf_token=session["csrf_token"])
+
+    @app.route("/api/admin/password", methods=["POST"])
+    @admin_api_required
+    def change_admin_password():
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            raise ApiError("Requête de changement de mot de passe invalide.")
+        current_password = data.get("current_password")
+        new_password = data.get("new_password")
+        confirmation = data.get("confirmation")
+        if (
+            not isinstance(current_password, str)
+            or not current_password
+            or len(current_password) > ADMIN_PASSWORD_MAX_LENGTH
+            or any(unicodedata.category(character) == "Cc" for character in current_password)
+        ):
+            raise ApiError("Saisissez le mot de passe actuel.")
+        if not check_password_hash(app.config["ADMIN_PASSWORD_HASH"], current_password):
+            raise ApiError("Le mot de passe actuel est incorrect.")
+        if not isinstance(new_password, str) or not isinstance(confirmation, str):
+            raise ApiError("Saisissez et confirmez le nouveau mot de passe.")
+        if not _secrets_match(new_password, confirmation):
+            raise ApiError("La confirmation ne correspond pas au nouveau mot de passe.")
+        if (
+            not ADMIN_PASSWORD_MIN_LENGTH <= len(new_password) <= ADMIN_PASSWORD_MAX_LENGTH
+            or not new_password.strip()
+            or any(unicodedata.category(character) == "Cc" for character in new_password)
+        ):
+            raise ApiError(
+                f"Le nouveau mot de passe doit contenir de {ADMIN_PASSWORD_MIN_LENGTH} "
+                f"à {ADMIN_PASSWORD_MAX_LENGTH} caractères, sans caractère de contrôle."
+            )
+        if _secrets_match(current_password, new_password):
+            raise ApiError("Le nouveau mot de passe doit être différent de l’actuel.")
+
+        password_hash = generate_password_hash(
+            new_password,
+            method="pbkdf2:sha256:600000",
+        )
+        _write_admin_password_hash(
+            app.config["ADMIN_PASSWORD_HASH_PATH"],
+            password_hash,
+        )
+        app.config["ADMIN_PASSWORD_HASH"] = password_hash
+        app.config["ADMIN_AUTH_EPOCH"] = secrets.token_urlsafe(32)
+        session.clear()
+        return jsonify({"ok": True})
 
     @app.route("/api/thumbnail/<video_id>")
     def youtube_thumbnail(video_id):

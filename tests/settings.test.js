@@ -30,6 +30,10 @@ class Element {
     this._value = "";
   }
 
+  reset() {
+    this.onreset?.();
+  }
+
   add(child) {
     this.children.push(child);
   }
@@ -45,6 +49,7 @@ class Element {
   }
 
   get value() {
+    if (this.tagName !== "select") return this._value;
     return this.options.some((option) => option.value === this._value)
       ? this._value
       : this.options[0]?.value || "";
@@ -69,10 +74,23 @@ test("groups audio outputs and applies the selected output through the admin API
     "wifi-form",
     "wifi-password",
     "connect-wifi",
+    "admin-password-form",
+    "current-admin-password",
+    "new-admin-password",
+    "confirm-admin-password",
+    "change-admin-password",
+    "password-message",
   ]) {
     elements.set(`#${id}`, new Element(id === "audio-output" ? "select" : "form"));
   }
   const audioOutput = elements.get("#audio-output");
+  const passwordForm = elements.get("#admin-password-form");
+  const passwordFields = [
+    elements.get("#current-admin-password"),
+    elements.get("#new-admin-password"),
+    elements.get("#confirm-admin-password"),
+  ];
+  passwordForm.onreset = () => passwordFields.forEach((field) => { field.value = ""; });
   const outputs = [
     { id: "plughw:0,0", kind: "Jack", label: "Jack — Pi" },
     { id: "plughw:1,0", kind: "USB", label: "USB — DAC" },
@@ -111,16 +129,24 @@ test("groups audio outputs and applies the selected output through the admin API
               selected: JSON.parse(options.body).device,
               selected_available: true,
             }
+          : url === "/api/admin/password"
+            ? { ok: true }
           : { networks: [] };
     return { ok: true, json: async () => data };
   };
+  const redirects = [];
+  const timers = [];
   const context = {
     document,
     fetch,
     Option: function Option(label, value) {
       return { label, value };
     },
-    window: { confirm: () => true },
+    window: { confirm: () => true, location: { assign: (url) => redirects.push(url) } },
+    setTimeout(callback, delay) {
+      timers.push({ callback, delay });
+      return timers.length;
+    },
     console,
   };
 
@@ -164,6 +190,33 @@ test("groups audio outputs and applies the selected output through the admin API
   await elements.get("#audio-form").listeners.submit({ preventDefault() {} });
   assert.equal(
     elements.get("#audio-message").textContent,
-    "NetworkError when attempting to fetch resource",
+    "Impossible de joindre l’enceinte. Vérifiez le réseau local puis réessayez.",
   );
+
+  passwordFields[1].value = "Nouvelle phrase solide 2026";
+  passwordFields[2].value = "Phrase différente 2026";
+  await passwordForm.listeners.submit({ preventDefault() {} });
+  assert.equal(
+    elements.get("#password-message").textContent,
+    "La confirmation ne correspond pas au nouveau mot de passe.",
+  );
+  assert.equal(requests.some((request) => request.url === "/api/admin/password"), false);
+
+  passwordFields[0].value = "ancien secret";
+  passwordFields[1].value = "Nouvelle phrase solide 2026";
+  passwordFields[2].value = "Nouvelle phrase solide 2026";
+  await passwordForm.listeners.submit({ preventDefault() {} });
+  const passwordRequest = requests.find((request) => request.url === "/api/admin/password");
+  assert.equal(passwordRequest.options.method, "POST");
+  assert.equal(passwordRequest.options.headers["X-CSRF-Token"], "test-csrf");
+  assert.deepEqual(JSON.parse(passwordRequest.options.body), {
+    current_password: "ancien secret",
+    new_password: "Nouvelle phrase solide 2026",
+    confirmation: "Nouvelle phrase solide 2026",
+  });
+  assert.equal(elements.get("#password-message").textContent, "Mot de passe modifié. Reconnexion nécessaire.");
+  assert.deepEqual(passwordFields.map((field) => field.value), ["", "", ""]);
+  assert.equal(timers.at(-1).delay, 1200);
+  timers.at(-1).callback();
+  assert.deepEqual(redirects, ["/admin/login"]);
 });

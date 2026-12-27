@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#111312">
     <meta name="csrf-token" content="{{ csrf_token }}">
-    <title>Settings — YouPi</title>
+    <title>Réglages — YouPi</title>
     <link rel="icon" type="image/svg+xml" href="/static/svg/youpi-favicon-cercle.svg">
     <link rel="icon" type="image/png" href="/static/youpi.png" sizes="32x32">
     <link rel="stylesheet" href="/static/style.css">
@@ -27,9 +27,25 @@
     <main class="settings-main">
       <div class="settings-title">
         <p class="eyebrow">ADMINISTRATION</p>
-        <h1>Settings</h1>
+        <h1>Réglages</h1>
         <p class="muted">Réglages réservés à l’administrateur de l’enceinte.</p>
       </div>
+
+      <section class="panel settings-panel" aria-labelledby="password-heading">
+        <p class="eyebrow">SÉCURITÉ</p>
+        <h2 id="password-heading">Mot de passe administrateur</h2>
+        <p class="muted settings-description">Choisissez un mot de passe de 12 à 128 caractères. Les espaces sont autorisés, mais pas les caractères de contrôle. Les sessions d’administration en cours seront invalidées; reconnectez-vous avec le nouveau mot de passe.</p>
+        <form id="admin-password-form" class="settings-form">
+          <label for="current-admin-password">Mot de passe actuel</label>
+          <input id="current-admin-password" name="current_password" type="password" autocomplete="current-password" maxlength="128" required>
+          <label for="new-admin-password">Nouveau mot de passe</label>
+          <input id="new-admin-password" name="new_password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required>
+          <label for="confirm-admin-password">Confirmer le nouveau mot de passe</label>
+          <input id="confirm-admin-password" name="confirmation" type="password" autocomplete="new-password" minlength="12" maxlength="128" required>
+          <button id="change-admin-password" class="primary-button" type="submit">Changer le mot de passe</button>
+        </form>
+        <p id="password-message" class="message" aria-live="polite"></p>
+      </section>
 
       <section class="panel settings-panel" aria-labelledby="audio-heading">
         <p class="eyebrow">SORTIE SON</p>
@@ -39,9 +55,9 @@
           <label for="audio-output">Sortie de lecture</label>
           <div class="settings-control-row">
             <select id="audio-output" name="device">
-              <option value="default">Sortie système (default)</option>
+              <option value="default">Sortie système (par défaut)</option>
             </select>
-            <button id="refresh-audio" class="secondary-button" type="button">Détecter</button>
+            <button id="refresh-audio" class="secondary-button" type="button">Actualiser les sorties</button>
           </div>
           <button id="save-audio" class="primary-button" type="submit">Appliquer la sortie</button>
         </form>
@@ -58,7 +74,7 @@
             <select id="wifi-ssid" name="ssid" required>
               <option value="">Choisir un réseau…</option>
             </select>
-            <button id="scan-wifi" class="secondary-button" type="button">Actualiser</button>
+            <button id="scan-wifi" class="secondary-button" type="button">Rechercher des réseaux</button>
           </div>
           <label for="wifi-password">Mot de passe Wi-Fi</label>
           <input id="wifi-password" name="password" type="password" autocomplete="new-password" placeholder="Laisser vide pour un réseau ouvert">

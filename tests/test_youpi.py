@@ -10,7 +10,7 @@ import sqlite3
 import time
 from contextlib import closing
 from unittest.mock import Mock, patch
-from werkzeug.security import generate_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 
 from webflask.youpi import (
     ApiError,
@@ -460,6 +460,7 @@ class YouPiApiTests(unittest.TestCase):
         installer = (root / "Scripts" / "install.sh").read_text()
         self.assertIn("YOUPI_ADMIN_PASSWORD_HASH", installer)
         self.assertIn("chmod 600 /etc/youpi/admin.env", installer)
+        self.assertIn("rm -f /var/lib/youpi/admin-password.hash", installer)
         self.assertIn("if [ -f /etc/youpi/player.env ]; then", installer)
         self.assertIn("sed -n 's/^YOUPI_VLC_PASSWORD=//p'", installer)
         self.assertIn("*[!A-Za-z0-9_-]*", installer)
@@ -768,9 +769,130 @@ class YouPiApiTests(unittest.TestCase):
             self.client.post("/api/admin/wifi/connect", json={"ssid": "Maison"}).status_code,
             401,
         )
+        self.assertEqual(self.client.post("/api/admin/password", json={}).status_code, 401)
         self.assertEqual(self.login_admin().status_code, 302)
         self.assertEqual(self.client.get("/settings").status_code, 200)
         self.assertEqual(self.client.get("/api/admin/wifi/networks").status_code, 200)
+
+    def test_admin_password_change_requires_csrf_and_rejects_bad_current_password(self):
+        self.login_admin()
+        settings = self.client.get("/settings")
+        csrf = re.search(rb'name="csrf-token" content="([^"]+)"', settings.data).group(1).decode()
+        payload = {
+            "current_password": "wrong-admin-password",
+            "new_password": "Une phrase robuste 2026",
+            "confirmation": "Une phrase robuste 2026",
+        }
+
+        missing_csrf = self.client.post("/api/admin/password", json=payload)
+        self.assertEqual(missing_csrf.status_code, 400)
+        wrong_password = self.client.post(
+            "/api/admin/password",
+            json=payload,
+            headers={"X-CSRF-Token": csrf},
+        )
+
+        self.assertEqual(wrong_password.status_code, 400)
+        self.assertEqual(wrong_password.json, {"error": "Le mot de passe actuel est incorrect."})
+        self.assertNotIn(payload["current_password"], wrong_password.get_data(as_text=True))
+        self.assertFalse(Path(self.app.config["ADMIN_PASSWORD_HASH_PATH"]).exists())
+        self.assertEqual(self.client.get("/api/admin/audio/outputs").status_code, 200)
+
+    def test_admin_password_change_enforces_confirmation_and_policy(self):
+        self.login_admin()
+        settings = self.client.get("/settings")
+        csrf = re.search(rb'name="csrf-token" content="([^"]+)"', settings.data).group(1).decode()
+        invalid_payloads = [
+            {
+                "current_password": "test-admin-password",
+                "new_password": "trop-court",
+                "confirmation": "trop-court",
+            },
+            {
+                "current_password": "test-admin-password",
+                "new_password": "Une phrase robuste 2026",
+                "confirmation": "Une autre phrase robuste",
+            },
+            {
+                "current_password": "test-admin-password",
+                "new_password": "Une phrase\nrobuste 2026",
+                "confirmation": "Une phrase\nrobuste 2026",
+            },
+        ]
+
+        for payload in invalid_payloads:
+            with self.subTest(payload=payload):
+                response = self.client.post(
+                    "/api/admin/password",
+                    json=payload,
+                    headers={"X-CSRF-Token": csrf},
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertNotIn(payload["new_password"], response.get_data(as_text=True))
+
+        self.assertFalse(Path(self.app.config["ADMIN_PASSWORD_HASH_PATH"]).exists())
+
+    def test_admin_password_change_stores_hash_invalidates_sessions_and_survives_restart(self):
+        self.login_admin()
+        settings = self.client.get("/settings")
+        self.assertIn("Réglages".encode(), settings.data)
+        self.assertIn("Mot de passe administrateur".encode(), settings.data)
+        self.assertNotIn(b"Settings", settings.data)
+        csrf = re.search(rb'name="csrf-token" content="([^"]+)"', settings.data).group(1).decode()
+        old_hash = self.app.config["ADMIN_PASSWORD_HASH"]
+        new_password = "Une phrase robuste été 2026"
+        payload = {
+            "current_password": "test-admin-password",
+            "new_password": new_password,
+            "confirmation": new_password,
+        }
+        with patch("webflask.youpi.subprocess.run") as run:
+            response = self.client.post(
+                "/api/admin/password",
+                json=payload,
+                headers={"X-CSRF-Token": csrf},
+            )
+        run.assert_not_called()
+
+        self.assertEqual(response.status_code, 200, response.json)
+        self.assertEqual(response.json, {"ok": True})
+        response_text = response.get_data(as_text=True)
+        self.assertNotIn(new_password, response_text)
+        self.assertNotIn(payload["current_password"], response_text)
+        password_hash_path = Path(self.app.config["ADMIN_PASSWORD_HASH_PATH"])
+        stored_hash = password_hash_path.read_text(encoding="utf-8").strip()
+        self.assertEqual(password_hash_path.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(new_password, stored_hash)
+        self.assertTrue(check_password_hash(stored_hash, new_password))
+        self.assertEqual(self.app.config["ADMIN_PASSWORD_HASH"], stored_hash)
+
+        self.assertEqual(self.client.get("/settings").status_code, 302)
+        self.assertEqual(self.client.get("/api/admin/audio/outputs").status_code, 401)
+        restarted = create_app(
+            {
+                "TESTING": True,
+                "SECRET_KEY": self.app.config["SECRET_KEY"],
+                "ADMIN_PASSWORD_HASH": old_hash,
+                "DATABASE_PATH": self.app.config["DATABASE_PATH"],
+                "AUDIO_REQUEST": lambda helper, payload: {"ok": True, "outputs": []},
+            },
+            controller=FakeController(),
+        )
+        client = restarted.test_client()
+        login_page = client.get("/admin/login")
+        token = re.search(rb'name="csrf_token" value="([^"]+)"', login_page.data).group(1).decode()
+        wrong_password = client.post(
+            "/admin/login",
+            data={"csrf_token": token, "password": "test-admin-password"},
+        )
+        self.assertEqual(wrong_password.status_code, 401)
+        new_login = client.post(
+            "/admin/login",
+            data={"csrf_token": token, "password": new_password},
+        )
+        self.assertEqual(new_login.status_code, 302)
+        self.assertEqual(client.get("/settings").status_code, 200)
+        self.assertEqual(client.get("/api/admin/audio/outputs").status_code, 200)
 
     def test_administration_stays_disabled_without_installed_credentials(self):
         app = create_app(
