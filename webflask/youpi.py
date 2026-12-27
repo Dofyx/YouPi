@@ -627,8 +627,12 @@ class Speaker:
 
     def monitor(self):
         player = self._player()
-        elapsed = time.time() - player["started_at"]
-        if player["status"] != "playing" or elapsed < 15:
+        if player["status"] != "playing":
+            return None
+        elapsed = player["elapsed_seconds"] + max(
+            0, time.time() - player["started_at"]
+        )
+        if elapsed < 15:
             return None
         if not self.controller.is_playing():
             track = self._track(player["current_id"])

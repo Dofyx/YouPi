@@ -658,6 +658,40 @@ class YouPiApiTests(unittest.TestCase):
         self.client.post("/api/player/stop")
         self.assertEqual(self.client.get("/api/state").json["elapsed_seconds"], 0)
 
+    def test_playback_state_polling_does_not_send_commands_to_vlc(self):
+        self.add_track("Premier", "AbCdEf12345")
+        with patch("webflask.youpi.time.time", return_value=1000):
+            self.assertEqual(self.client.post("/api/player/play").status_code, 200)
+        player_commands = list(self.controller.commands)
+
+        with patch("webflask.youpi.time.time", return_value=1012):
+            response = self.client.get("/api/state")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["elapsed_seconds"], 12)
+        self.assertEqual(self.controller.commands, player_commands)
+        self.assertEqual(response.json["volume"], 60)
+
+    def test_playback_monitor_counts_time_before_pause_after_resume(self):
+        first = self.add_track("Premier", "AbCdEf12345")
+        second = self.add_track("Second", "ZyXwVu98765")
+        with patch("webflask.youpi.time.time", return_value=1000):
+            self.assertEqual(self.client.post("/api/player/play").status_code, 200)
+        with patch("webflask.youpi.time.time", return_value=1050):
+            self.assertEqual(self.client.post("/api/player/pause").status_code, 200)
+        with patch("webflask.youpi.time.time", return_value=2000):
+            self.assertEqual(self.client.post("/api/player/pause").status_code, 200)
+        self.controller.playing = False
+
+        with patch("webflask.youpi.time.time", return_value=2010):
+            stopped_track = self.app.extensions["youpi_speaker"].monitor()
+
+        state = self.client.get("/api/state").json
+        self.assertIsNone(stopped_track)
+        self.assertEqual(state["current_id"], second)
+        self.assertEqual(state["status"], "playing")
+        self.assertNotEqual(state["current_id"], first)
+
     def test_existing_player_database_gets_elapsed_time_column(self):
         database_path = Path(self.directory.name) / "legacy.sqlite3"
         with closing(sqlite3.connect(database_path)) as db:
