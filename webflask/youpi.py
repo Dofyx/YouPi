@@ -462,24 +462,25 @@ class Speaker:
         self.lock = threading.RLock()
 
     def state(self):
-        with closing(_connect(self.database_path)) as db:
-            player = db.execute("SELECT * FROM player WHERE singleton = 1").fetchone()
-            queue = db.execute("SELECT * FROM queue ORDER BY position, id").fetchall()
-        elapsed_seconds = player["elapsed_seconds"]
-        if player["status"] == "playing" and player["started_at"] > 0:
-            elapsed_seconds += max(0, int(time.time() - player["started_at"]))
-        tracks = []
-        for row in queue:
-            track = dict(row)
-            track["thumbnail"] = _thumbnail_path(track["url"])
-            tracks.append(track)
-        return {
-            "queue": tracks,
-            "current_id": player["current_id"],
-            "status": player["status"],
-            "volume": player["volume"],
-            "elapsed_seconds": elapsed_seconds,
-        }
+        with self.lock:
+            with closing(_connect(self.database_path)) as db:
+                player = db.execute("SELECT * FROM player WHERE singleton = 1").fetchone()
+                queue = db.execute("SELECT * FROM queue ORDER BY position, id").fetchall()
+            elapsed_seconds = player["elapsed_seconds"]
+            if player["status"] == "playing" and player["started_at"] > 0:
+                elapsed_seconds += max(0, int(time.time() - player["started_at"]))
+            tracks = []
+            for row in queue:
+                track = dict(row)
+                track["thumbnail"] = _thumbnail_path(track["url"])
+                tracks.append(track)
+            return {
+                "queue": tracks,
+                "current_id": player["current_id"],
+                "status": player["status"],
+                "volume": player["volume"],
+                "elapsed_seconds": elapsed_seconds,
+            }
 
     def _player(self):
         with closing(_connect(self.database_path)) as db:

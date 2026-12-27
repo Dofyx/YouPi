@@ -24,7 +24,7 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 # The app may elevate only to the root-owned, input-validated helpers in sudoers.
-ReadWritePaths=/var/lib/youpi /etc/youpi
+ReadWritePaths=/var/lib/youpi
 
 [Install]
 WantedBy=multi-user.target

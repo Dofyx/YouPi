@@ -69,22 +69,22 @@ if [ ! -f /etc/youpi/ap-password ]; then
 fi
 AP_PASSWORD=$(cat /etc/youpi/ap-password)
 
-    if [ ! -f /etc/youpi/admin.env ]; then
-        rm -f /var/lib/youpi/admin-password.hash
-        ADMIN_PASSWORD=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
-        ADMIN_PASSWORD_HASH=$(printf '%s' "$ADMIN_PASSWORD" | python3 -c \
-            'import sys; from werkzeug.security import generate_password_hash; print(generate_password_hash(sys.stdin.read(), method="pbkdf2:sha256:600000"))')
-        YOUPI_SECRET_KEY=$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')
-        printf 'YOUPI_ADMIN_PASSWORD_HASH=%s\nYOUPI_SECRET_KEY=%s\n' \
-            "$ADMIN_PASSWORD_HASH" "$YOUPI_SECRET_KEY" > /etc/youpi/admin.env
-        chmod 600 /etc/youpi/admin.env
-        echo "Mot de passe administrateur initial (à conserver) : $ADMIN_PASSWORD"
-        unset ADMIN_PASSWORD ADMIN_PASSWORD_HASH YOUPI_SECRET_KEY
-    fi
+if [ ! -f /etc/youpi/admin.env ]; then
+    rm -f /var/lib/youpi/admin-password.hash
+    ADMIN_PASSWORD=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
+    ADMIN_PASSWORD_HASH=$(printf '%s' "$ADMIN_PASSWORD" | python3 -c \
+        'import sys; from werkzeug.security import generate_password_hash; print(generate_password_hash(sys.stdin.read(), method="pbkdf2:sha256:600000"))')
+    YOUPI_SECRET_KEY=$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')
+    printf 'YOUPI_ADMIN_PASSWORD_HASH=%s\nYOUPI_SECRET_KEY=%s\n' \
+        "$ADMIN_PASSWORD_HASH" "$YOUPI_SECRET_KEY" > /etc/youpi/admin.env
+    chmod 600 /etc/youpi/admin.env
+    echo "Mot de passe administrateur initial (à conserver) : $ADMIN_PASSWORD"
+    unset ADMIN_PASSWORD ADMIN_PASSWORD_HASH YOUPI_SECRET_KEY
+fi
 
-    if [ ! -f /etc/youpi/audio.env ]; then
-        printf '%s\n' '{"action":"initialize"}' | /usr/local/lib/youpi/audio-helper
-    fi
+if [ ! -f /etc/youpi/audio.env ]; then
+    printf '%s\n' '{"action":"initialize"}' | /usr/local/lib/youpi/audio-helper
+fi
 
 systemctl enable --now NetworkManager avahi-daemon
 if ! nmcli -t -f NAME connection show | grep -Fxq 'YouPi-Setup'; then
@@ -98,9 +98,9 @@ else
 fi
 
 nmcli radio wifi on
-printf '%s\n' 'youpi ALL=(root) NOPASSWD: /usr/local/lib/youpi/wifi-helper "", /usr/local/lib/youpi/audio-helper ""' > /etc/sudoers.d/youpi-wifi
-chmod 440 /etc/sudoers.d/youpi-wifi
-visudo -cf /etc/sudoers.d/youpi-wifi
+printf '%s\n' 'youpi ALL=(root) NOPASSWD: /usr/local/lib/youpi/wifi-helper "", /usr/local/lib/youpi/audio-helper ""' > /etc/sudoers.d/youpi-helpers
+chmod 440 /etc/sudoers.d/youpi-helpers
+visudo -cf /etc/sudoers.d/youpi-helpers
 
 install -o root -g root -m 644 "$SCRIPT_DIR/youpi-player.service" /etc/systemd/system/youpi-player.service
 install -o root -g root -m 644 "$SCRIPT_DIR/youpi.service" /etc/systemd/system/youpi.service
