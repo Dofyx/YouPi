@@ -67,7 +67,7 @@
       <section class="panel settings-panel" aria-labelledby="wifi-heading">
         <p class="eyebrow">RÉSEAU</p>
         <h2 id="wifi-heading">Configuration Wi-Fi</h2>
-        <p class="muted settings-description">Le nouveau réseau n’est activé qu’après une tentative de connexion réussie. En cas d’échec, le profil enregistré et le point d’accès de secours sont conservés. Une connexion réussie peut interrompre cette page; rejoignez ensuite le même réseau Wi-Fi que l’enceinte.</p>
+        <p class="muted settings-description">Le nouveau réseau est testé avant le remplacement des profils enregistrés. Si la tentative de connexion échoue, les profils existants et le point d’accès de secours ne sont pas modifiés. Si la connexion réussit mais que NetworkManager échoue pendant la finalisation, le profil temporaire peut rester actif. Rejoignez ensuite le même réseau Wi-Fi que l’enceinte pour continuer.</p>
         <form id="wifi-form" class="settings-form">
           <label for="wifi-ssid">Réseau Wi-Fi</label>
           <div class="settings-control-row">

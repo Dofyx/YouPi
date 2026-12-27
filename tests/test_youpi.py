@@ -911,6 +911,8 @@ class YouPiApiTests(unittest.TestCase):
 
     def test_admin_login_rejects_bad_password_and_protects_posts_with_csrf(self):
         page = self.client.get("/admin/login")
+        self.assertIn(b"Entrez votre mot de passe administrateur.", page.data)
+        self.assertNotIn("affiché lors de l’installation".encode(), page.data)
         token = re.search(rb'name="csrf_token" value="([^"]+)"', page.data).group(1).decode()
         wrong = self.client.post(
             "/admin/login",

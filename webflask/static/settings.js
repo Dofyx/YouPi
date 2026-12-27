@@ -43,6 +43,7 @@ function renderAudioOutputs(data) {
   }
   select.value = data.selected;
   select.dataset.selected = data.selected;
+  select.dataset.selectedAvailable = String(data.selected_available);
   select.disabled = data.outputs.length === 0;
   document.querySelector("#save-audio").disabled = data.outputs.length === 0;
   showMessage(
@@ -75,7 +76,19 @@ document.querySelector("#audio-form").addEventListener("submit", async (event) =
   const select = document.querySelector("#audio-output");
   const button = document.querySelector("#save-audio");
   const message = document.querySelector("#audio-message");
-  if (select.value !== select.dataset.selected && !window.confirm(
+  if (select.value === select.dataset.selected) {
+    if (select.dataset.selectedAvailable === "false") {
+      showMessage(
+        message,
+        "La sortie enregistrée n’est plus détectée. Choisissez une sortie disponible.",
+        true,
+      );
+    } else {
+      showMessage(message, "Cette sortie audio est déjà appliquée.");
+    }
+    return;
+  }
+  if (!window.confirm(
     "Appliquer cette sortie redémarrera le lecteur et interrompra le morceau en cours. Continuer ?",
   )) return;
   button.disabled = true;

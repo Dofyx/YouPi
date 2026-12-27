@@ -136,13 +136,20 @@ test("groups audio outputs and applies the selected output through the admin API
   };
   const redirects = [];
   const timers = [];
+  let confirmationCount = 0;
   const context = {
     document,
     fetch,
     Option: function Option(label, value) {
       return { label, value };
     },
-    window: { confirm: () => true, location: { assign: (url) => redirects.push(url) } },
+    window: {
+      confirm: () => {
+        confirmationCount += 1;
+        return true;
+      },
+      location: { assign: (url) => redirects.push(url) },
+    },
     setTimeout(callback, delay) {
       timers.push({ callback, delay });
       return timers.length;
@@ -169,10 +176,26 @@ test("groups audio outputs and applies the selected output through the admin API
   );
   assert.equal(audioOutput.dataset.selected, "plughw:0,0");
 
+  await elements.get("#audio-form").listeners.submit({ preventDefault() {} });
+  assert.equal(requests.filter(({ url }) => url === "/api/admin/audio/output").length, 0);
+  assert.equal(confirmationCount, 0);
+  assert.equal(elements.get("#audio-message").textContent, "Cette sortie audio est déjà appliquée.");
+
+  audioOutput.dataset.selectedAvailable = "false";
+  await elements.get("#audio-form").listeners.submit({ preventDefault() {} });
+  assert.equal(requests.filter(({ url }) => url === "/api/admin/audio/output").length, 0);
+  assert.equal(
+    elements.get("#audio-message").textContent,
+    "La sortie enregistrée n’est plus détectée. Choisissez une sortie disponible.",
+  );
+  assert.equal(elements.get("#audio-message").classList.error, true);
+  audioOutput.dataset.selectedAvailable = "true";
+
   audioOutput.value = "plughw:1,0";
   await elements.get("#audio-form").listeners.submit({ preventDefault() {} });
 
   const applyRequest = requests.find((request) => request.url === "/api/admin/audio/output");
+  assert.equal(confirmationCount, 1);
   assert.equal(applyRequest.options.method, "POST");
   assert.deepEqual(JSON.parse(applyRequest.options.body), { device: "plughw:1,0" });
   assert.equal(audioOutput.dataset.selected, "plughw:1,0");

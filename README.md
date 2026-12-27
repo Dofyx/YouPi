@@ -11,7 +11,7 @@ YouPi transforme un Raspberry Pi 3 en enceinte partagee. Toute personne connecte
 - Une connexion Internet sur le Pi est necessaire pour rechercher et lire YouTube. L'interface et les commandes restent accessibles sur le reseau local.
 - Le script d'installation telecharge les paquets et dependances Python; il faut donc une connexion Internet pendant l'installation.
 
-L'installation detecte le nom de version du systeme et accepte Raspberry Pi OS Trixie ou Bookworm. Elle utilise Python et Flask fournis par la distribution, et installe yt-dlp dans un environnement virtuel compatible avec les environnements Python geres par Debian. NetworkManager configure le point d'acces partage; `dnsmasq-base` est installe explicitement pour fournir DHCP/DNS. Les autres distributions, les anciens systemes Raspberry Pi OS utilisant `dhcpcd` et les autres cartes ne sont pas configures automatiquement.
+L'installation verifie la version (`bookworm` ou `trixie`), `apt-get` et systemd. Elle ne controle pas le modele du Pi, son architecture ni l'identite de la distribution. Le support vise Raspberry Pi OS sur Pi 3, en 32 ou 64 bits; les autres cartes et distributions ne sont pas validees, meme si elles peuvent passer ce controle initial. L'installation utilise Python et Flask fournis par la distribution, et installe yt-dlp dans un environnement virtuel compatible avec les environnements Python geres par Debian. NetworkManager configure le point d'acces partage; `dnsmasq-base` est installe explicitement pour fournir DHCP/DNS. Les anciens systemes Raspberry Pi OS utilisant `dhcpcd` ne sont pas pris en charge.
 
 ## Installer sur le Raspberry Pi
 
@@ -29,7 +29,7 @@ L'installation detecte le nom de version du systeme et accepte Raspberry Pi OS T
 
 Le point d'acces **YouPi-Setup** est un reseau de secours. Un reseau enregistre est prefere; si aucun reseau enregistre n'est disponible, le point d'acces est utilise. Il n'y a pas de portail captif: sur le reseau temporaire, il faut ouvrir l'adresse ci-dessus dans le navigateur. Les appareils peuvent avertir que le point d'acces n'a pas Internet; choisissez de rester connecte.
 
-Pour mettre a jour une installation existante, mettez le depot a jour puis relancez `sudo ./Scripts/install.sh`. L'installateur regenere le mot de passe de controle VLC et redemarre les services; il n'est plus place dans les arguments du processus VLC. Il conserve le mot de passe administrateur existant et ne l'affiche qu'a sa creation initiale.
+Pour mettre a jour une installation existante, mettez le depot a jour puis relancez `sudo ./Scripts/install.sh`. L'installateur conserve le mot de passe Telnet de VLC s'il est present et valide; il le regenere seulement s'il est absent ou invalide. Il resynchronise le fichier `vlcrc` et redemarre les services; le secret n'est pas place dans les arguments du processus VLC. Le mot de passe administrateur existant est conserve et n'est affiche qu'a sa creation initiale.
 
 Pour changer le mot de passe administrateur, ouvrez **Réglages** puis **Mot de passe administrateur**. Saisissez le mot de passe actuel et le nouveau deux fois. Il doit comporter de 12 a 128 caracteres; les espaces sont autorises, mais pas les caracteres de controle. Le mot de passe n'est jamais renvoye par l'API ni consigne dans les journaux. Seuls des hash PBKDF2 sont stockes : le hash initial reste dans `/etc/youpi/admin.env` (lisible par root) et, apres modification, le hash actif est ecrit dans `/var/lib/youpi/admin-password.hash` avec des droits `0600`. Le changement est applique sans redemarrer le service web et invalide les sessions d'administration en cours; reconnectez-vous avec le nouveau mot de passe.
 
@@ -39,9 +39,9 @@ Si le mot de passe est oublie, supprimez uniquement `/etc/youpi/admin.env` avec 
 
 - **Recherche YouTube** : la recherche affiche les titres et les pochettes; ajoutez un resultat a la file partagee.
 - **File** : consultez les titres, deplacez-les vers le haut ou le bas, retirez un titre ou videz toute la file. Le bouton de reinitialisation demande confirmation, supprime tous les titres et arrete le morceau en cours.
-- **Lecteur** : lecture, pause/reprise, arret, morceau precedent/suivant et volume.
+- **Lecteur** : lecture, pause/reprise, arret, morceau precedent/suivant et volume. Le temps ecoule et la duree totale sont affiches avec une barre de progression visuelle non interactive; aucun seek n'est envoye a VLC.
 - **Miniatures** : la pochette du lecteur est affichee au format 16:9 sans deformation; les images sont servies par l'enceinte via une route locale mise en cache par le navigateur.
-- **Réglages** : l'administrateur peut changer son mot de passe, configurer le Wi-Fi et choisir une sortie ALSA detectee (jack, HDMI ou USB). Le lecteur redemarre lorsqu'on change la sortie audio; une sortie debranchee est signalee au lieu d'etre selectionnee silencieusement.
+- **Réglages** : l'administrateur peut changer son mot de passe, configurer le Wi-Fi et choisir une sortie ALSA detectee (jack, HDMI, USB ou autre). Le lecteur redemarre lorsqu'on change la sortie audio; une sortie debranchee est signalee au lieu d'etre selectionnee silencieusement.
 - L'interface est adaptee aux telephones et aux ordinateurs; elle actualise l'etat de lecture automatiquement.
 
 ## Reseau et securite
@@ -77,7 +77,7 @@ pip install -r requirements.txt
 python3 webflask/youpi.py
 ```
 
-Ce lancement manuel ne configure ni VLC ni le point d'acces Wi-Fi; ces services sont prepares par l'installation Raspberry Pi. Dans un terminal sans la capacite systemd, utilisez `YOUPI_PORT=8080 python3 webflask/youpi.py` pour le developpement.
+Ce lancement manuel ne configure ni VLC ni le point d'acces Wi-Fi; ces services sont prepares par l'installation Raspberry Pi. Il ne configure pas non plus les identifiants administrateur : sans `YOUPI_ADMIN_PASSWORD_HASH` et `YOUPI_SECRET_KEY`, l'administration reste desactivee. Dans un terminal sans la capacite systemd, utilisez `YOUPI_PORT=8080 python3 webflask/youpi.py` pour le developpement.
 
 Les tests API (lecteur simule, aucune connexion Internet requise) se lancent avec :
 
@@ -95,4 +95,4 @@ Le script mesure l'accueil, les fichiers statiques, `/api/state` avec une file a
 
 ## API locale
 
-Les routes publiques JSON incluent `GET /api/state`, `POST /api/search`, `POST /api/queue`, `POST /api/queue/clear`, `POST /api/player/{play,pause,stop,next,previous}`, `POST /api/volume`, `DELETE /api/queue/<id>` et `POST /api/queue/<id>/move`. Les routes d'administration (`/api/admin/wifi/*` et `/api/admin/audio/*`) exigent une session administrateur.
+Les routes publiques JSON incluent `GET /api/state`, `POST /api/search`, `POST /api/queue`, `POST /api/queue/clear`, `POST /api/player/{play,pause,stop,next,previous}`, `POST /api/volume`, `DELETE /api/queue/<id>` et `POST /api/queue/<id>/move`. Les routes d'administration (`POST /api/admin/password`, `/api/admin/wifi/*` et `/api/admin/audio/*`) exigent une session administrateur; les requetes POST d'administration exigent aussi le jeton CSRF de cette session.
